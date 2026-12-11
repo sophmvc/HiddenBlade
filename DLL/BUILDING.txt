@@ -1,0 +1,34 @@
+Hidden Blade: source code
+=================================================
+
+What is where in this download:
+  Source_HiddenBlade/DLL/src      C++ source of SKSE/Plugins/HiddenBlade.dll
+  Source_HiddenBlade/DLL          CMake and vcpkg files to build it (this folder)
+  Scripts/Source                      Papyrus source of everything in Scripts
+  HiddenBlade.esp                 the plugin; open it with the Creation Kit or xEdit
+
+Building the DLL
+----------------
+You need Visual Studio 2022 with the C++ desktop tools (CMake and Ninja come with it), Git and vcpkg.
+
+1. Set the environment variable VCPKG_ROOT to your vcpkg folder.
+2. Open "x64 Native Tools Command Prompt for VS 2022" in this folder and get CommonLibSSE-NG v9.0.0, the exact version
+   this DLL was built with (commit 5decf47b01dde5501b03afaa91cd4d182e793cca, used unmodified):
+
+     git clone --branch v9.0.0 --recursive https://github.com/alandtse/CommonLibSSE-NG.git extern/CommonLibSSE-NG
+
+3. Build:
+
+     cmake --preset release-msvc
+     cmake --build build/release --target HiddenBlade
+
+   The result is build/release/HiddenBlade.dll. Copy it to Data/SKSE/Plugins.
+
+vcpkg-configuration.json pins the versions of the other libraries. The build machine's user folder name in paths the
+compiler embedded in the released DLL was masked after the build; that is the only change made to the compiled file.
+
+License
+-------
+The source code is under the GNU General Public License, version 3 or (at your option) any later version: see LICENSE.txt
+at the top of this download and the notice at the top of the source files. CommonLibSSE-NG_EXCEPTIONS.md and the licenses
+of the other libraries the DLL is built with are in the licenses folder here.
