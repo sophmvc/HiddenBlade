@@ -1,0 +1,3 @@
+HiddenBladeEagle.dll - the Eagle Sense plugin of Hidden Blade. GPL-3.0-or-later (LICENSE.txt of the main mod).
+Built as the main DLL (Source_HiddenBlade\DLL\BUILDING.txt): CommonLibSSE-NG, vcpkg, CMake preset release-msvc,
+target HiddenBladeEagle. The third-party licenses are in licenses\.

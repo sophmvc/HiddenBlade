@@ -145,6 +145,137 @@
 			std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 			return n == "skyrim.esm" || n == "update.esm" || n == "dawnguard.esm" || n == "hearthfires.esm" || n == "dragonborn.esm";
 		}
+		// 12-11: mod items that carry scripts (framework devices, quest items, gadgets) never come back. The game keeps no flag for
+		// that, so each plugin's item groups are read once from disk; a VMAD on any record (original or override) marks the item.
+		// Compressed records are not inflated (official masters, in practice: their items pass on the keyword rules above).
+		std::unordered_set<RE::FormID> g_scripted;
+		void ScanScripted()
+		{
+			static bool done = false;
+			if (done)
+				return;
+			done = true;
+			static const char* kTypes[] = { "ARMO", "WEAP", "MISC", "ALCH", "SCRL", "BOOK" };
+			auto* dh = RE::TESDataHandler::GetSingleton();
+			std::vector<RE::TESFile*> files;
+			for (std::uint32_t i = 0; i < dh->GetLoadedModCount(); ++i) files.push_back(dh->GetLoadedMods()[i]);
+			for (std::uint32_t i = 0; i < dh->GetLoadedLightModCount(); ++i) files.push_back(dh->GetLoadedLightMods()[i]);
+			std::vector<char> buf;
+			try {
+				for (auto* f : files) {
+					if (!f)
+						continue;
+					std::string fn(f->GetFilename());
+					std::transform(fn.begin(), fn.end(), fn.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+					if (fn == "skyrim.esm" || fn == "update.esm" || fn == "dawnguard.esm" || fn == "hearthfires.esm" || fn == "dragonborn.esm")
+						continue;   // never pooled through this check (vanilla items pass on the keyword rules)
+					std::ifstream in(std::filesystem::path("Data") / std::string(f->GetFilename()), std::ios::binary);
+					char hdr[24];
+					if (!in || !in.read(hdr, 24) || std::memcmp(hdr, "TES4", 4) != 0)
+						continue;
+					std::uint32_t sz;
+					std::memcpy(&sz, hdr + 4, 4);
+					in.seekg(sz, std::ios::cur);
+					while (in.read(hdr, 24)) {
+						if (std::memcmp(hdr, "GRUP", 4) != 0)
+							break;
+						std::uint32_t gsize;
+						std::int32_t gtype;
+						std::memcpy(&gsize, hdr + 4, 4);
+						std::memcpy(&gtype, hdr + 12, 4);
+						if (gsize < 24)
+							break;
+						const std::streamoff end = static_cast<std::streamoff>(in.tellg()) + (gsize - 24);
+						bool want = false;
+						for (auto* t : kTypes)
+							want |= std::memcmp(hdr + 8, t, 4) == 0;
+						if (gtype != 0 || !want) {
+							in.seekg(end);
+							continue;
+						}
+						while (static_cast<std::streamoff>(in.tellg()) < end && in.read(hdr, 24)) {
+							std::uint32_t rsize, flags, raw;
+							std::memcpy(&rsize, hdr + 4, 4);
+							std::memcpy(&flags, hdr + 8, 4);
+							std::memcpy(&raw, hdr + 12, 4);
+							if (std::memcmp(hdr, "GRUP", 4) == 0) {
+								in.seekg(rsize >= 24 ? rsize - 24 : 0, std::ios::cur);
+								continue;
+							}
+							if ((flags & 0x40000) || rsize > (16u << 20) || static_cast<std::streamoff>(rsize) > end - static_cast<std::streamoff>(in.tellg())) {
+								in.seekg(rsize, std::ios::cur);
+								continue;
+							}
+							buf.resize(rsize);
+							if (!in.read(buf.data(), rsize))
+								break;
+							std::size_t o = 0;
+							std::uint32_t big = 0;
+							while (o + 6 <= rsize) {
+								std::uint16_t n;
+								std::memcpy(&n, &buf[o + 4], 2);
+								const std::uint32_t len = big ? big : n;
+								big = 0;
+								if (std::memcmp(&buf[o], "XXXX", 4) == 0 && o + 10 <= rsize) {
+									std::memcpy(&big, &buf[o + 6], 4);
+									o += 6 + n;
+									continue;
+								}
+								if (std::memcmp(&buf[o], "VMAD", 4) == 0) {
+									g_scripted.insert(f->GetRuntimeFormID(raw));
+									break;
+								}
+								o += 6 + len;
+							}
+						}
+						in.clear();
+						in.seekg(end);
+					}
+				}
+			} catch (const std::exception& e) {
+				SKSE::log::warn("brotherhood: reading the plugins for scripts stopped ({})", e.what());
+			}
+			SKSE::log::info("brotherhood: {} items with scripts left out of the rewards", g_scripted.size());
+		}
+
+		// sContractSkipPlugins / sContractSkipNames, lower-cased and split once per pool build (copied from cfg under g_mx:
+		// the settings may be read again on the main thread while a reward is built here)
+		std::vector<std::string> g_skipPlugins, g_skipNames;
+		std::string g_poolKey;   // what the pools were built for: mod items on/off + both lists
+		std::vector<std::string> SplitLower(const std::string& list)
+		{
+			std::vector<std::string> out;
+			std::string w;
+			for (std::size_t i = 0; i <= list.size(); ++i) {
+				if (i == list.size() || list[i] == ',') {
+					while (!w.empty() && w.back() == ' ') w.pop_back();
+					if (!w.empty()) out.push_back(w);
+					w.clear();
+				} else if (!(w.empty() && list[i] == ' '))
+					w += static_cast<char>(std::tolower(static_cast<unsigned char>(list[i])));
+			}
+			return out;
+		}
+
+		// glob on lower-case text: * any run, ? any one character
+		bool SkipGlob(std::string_view p, std::string_view t)
+		{
+			std::size_t pi = 0, ti = 0, star = std::string_view::npos, mark = 0;
+			while (ti < t.size()) {
+				if (pi < p.size() && (p[pi] == '?' || p[pi] == t[ti]))
+					++pi, ++ti;
+				else if (pi < p.size() && p[pi] == '*')
+					star = pi++, mark = ti;
+				else if (star != std::string_view::npos)
+					pi = star + 1, ti = ++mark;
+				else
+					return false;
+			}
+			while (pi < p.size() && p[pi] == '*')
+				++pi;
+			return pi == p.size();
+		}
+
 		bool PoolOk(RE::TESBoundObject* o, bool mods)
 		{
 			if (!o || o->GetGoldValue() <= 0)
@@ -180,14 +311,42 @@
 			for (const char* bad : { "hiddenblade", "test", "debug", "cheat" })
 				if (n.find(bad) != std::string::npos)
 					return false;
+			// 12-11: no scripted items, and the plugins / name parts in sContractSkipPlugins / sContractSkipNames. No ground-model
+			// rule: a reward goes straight to the bag, and some outfit packs ship real accessories without one
+			if (g_scripted.contains(o->GetFormID()))
+				return false;
+			for (auto& pat : g_skipPlugins)
+				if (SkipGlob(pat, n))
+					return false;
+			if (!g_skipNames.empty()) {
+				std::string name(nm);
+				std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				for (auto& w : g_skipNames)
+					if (name.find(w) != std::string::npos)
+						return false;
+			}
 			return true;
 		}
 		void BuildPools()
 		{
-			const bool mods = cfg.contractModItems;
-			if (g_poolsFor == (mods ? 1 : 0))
+			bool mods;
+			std::string skip, names;
+			{
+				std::scoped_lock cl(g_mx);
+				mods = cfg.contractModItems;
+				skip = cfg.contractSkip;
+				names = cfg.contractSkipNames;
+			}
+			// built again when any of the three changes (the MCM / ini read again), not only the mod-items switch
+			std::string key = (mods ? "1|" : "0|") + skip + "|" + names;
+			if (g_poolsFor == (mods ? 1 : 0) && key == g_poolKey)
 				return;
 			g_poolsFor = mods ? 1 : 0;
+			g_poolKey = std::move(key);
+			g_skipPlugins = SplitLower(skip);
+			g_skipNames = SplitLower(names);
+			if (mods)
+				ScanScripted();
 			for (auto& p : g_pools)
 				p.items.clear();
 			auto* dh = RE::TESDataHandler::GetSingleton();

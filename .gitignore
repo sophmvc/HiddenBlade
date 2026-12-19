@@ -1,3 +1,5 @@
 DLL/build/
 DLL/extern/
 *.bak*
+EagleSense/build/
+EagleSense/extern/

@@ -40,6 +40,8 @@
 			bool  forceShrouded = false;   // bForceShrouded: the vanilla shrouded look even with the AC meshes there (the release's look)
 			float sceneRadius = 4000.f;    // fSceneRadius (11-19): a member loaded this near outside (or in the same interior) is 'here' - not called
 			bool  contractModItems = false;   // bContractModItems (11-19): contract rewards from any plugin, not only the official masters
+			std::string contractSkip;          // sContractSkipPlugins (12-11): more plugins (globs, comma separated) whose items never come back
+			std::string contractSkipNames;     // sContractSkipNames (12-11): items whose name holds one of these (comma separated)
 			float supplyMult = 1.f;           // fContractSupplyMult: the blade supplies a contract brings home
 		} cfg;
 
@@ -286,6 +288,8 @@
 		c.forceShrouded = ReadI("Brotherhood", "bForceShrouded", 0, p) != 0;
 		c.sceneRadius = std::clamp(ReadF("Brotherhood", "fSceneRadius", 4000.f, p), 500.f, 20000.f);
 		c.contractModItems = ReadI("Brotherhood", "bContractModItems", 0, p) != 0;
+		c.contractSkip = ReadS("Brotherhood", "sContractSkipPlugins", "", p);
+		c.contractSkipNames = ReadS("Brotherhood", "sContractSkipNames", "", p);
 		c.supplyMult = std::clamp(ReadF("Brotherhood", "fContractSupplyMult", 1.f, p), 0.f, 10.f);
 		bh::LedgeLoadConfig(p);
 	}

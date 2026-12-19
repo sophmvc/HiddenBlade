@@ -265,8 +265,8 @@ RE::Actor* DualFindB(RE::PlayerCharacter* pc, RE::Actor* a, int a_type, int* a_s
 				continue;
 			}
 		} else {
-			if (casual) {
-				no(b, dist, "standing + sheathed and not an enemy");
+			if (casual && !FairGame(b, pc)) {
+				no(b, dist, "standing + sheathed and not fair game (not an enemy, no ring, no contract)");
 				continue;
 			}
 			if (dist > g_cfg.killRange) {

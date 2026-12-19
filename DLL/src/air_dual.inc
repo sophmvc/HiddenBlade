@@ -48,7 +48,7 @@ RE::Actor* AirDualFindB(RE::PlayerCharacter* pc, RE::Actor* a)
 	if (!pl)
 		return nullptr;
 	const auto pp = pc->GetPosition(), ap = a->GetPosition();
-	const bool hostileOnly = CasualStance(pc);
+	const bool hostileOnly = CasualStance(pc) || BystandersSpared(pc);   // 12-15
 	RE::Actor* best = nullptr;
 	float bestD = g_cfg.dualGapMax;
 	for (auto& hh : pl->highActorHandles) {
@@ -57,7 +57,7 @@ RE::Actor* AirDualFindB(RE::PlayerCharacter* pc, RE::Actor* a)
 		if (!b || b == pc || b == a || b->IsDead() || !b->Is3DLoaded() || b->IsInKillMove() || b->IsOnMount() || b->IsInMidair())
 			continue;
 		if (CreatureKind(b) || (g_kwNPC && !b->HasKeyword(g_kwNPC)) || b->IsEssential() || IsFriend(b) || IsSurrendered(b) || SkipGhost(b) ||
-			(hostileOnly && !IsEnemy(b, pc)) || b->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal || LeansInFurniture(b))
+			(hostileOnly && !FairGame(b, pc)) || b->AsActorState()->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal || LeansInFurniture(b))
 			continue;
 		const auto bp = b->GetPosition();
 		if (std::abs(bp.z - ap.z) > 40.f || pp.z - bp.z < g_cfg.airMinHeight)

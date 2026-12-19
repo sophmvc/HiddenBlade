@@ -24,7 +24,7 @@ add_library(HiddenBlade SHARED
     src/main.cpp
 )
 target_compile_definitions(HiddenBlade PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_compile_options(HiddenBlade PRIVATE /utf-8)
+target_compile_options(HiddenBlade PRIVATE /utf-8 /bigobj)
 target_link_libraries(HiddenBlade PRIVATE CommonLibSSE::CommonLibSSE nlohmann_json::nlohmann_json)
 set_target_properties(HiddenBlade PROPERTIES OUTPUT_NAME "HiddenBlade" CXX_STANDARD 23)
 target_precompile_headers(HiddenBlade REUSE_FROM CommonLibSSE)

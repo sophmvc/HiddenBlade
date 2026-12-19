@@ -17,7 +17,7 @@
 #include "SKSE/SKSE.h"
 
 SKSEPluginInfo(
-    .Version = REL::Version{ 2, 2, 0, 0 },
+    .Version = REL::Version{ 3, 0, 0, 0 },
     .Name = "HiddenBlade",
     .Author = "stonicat",
     .SupportEmail = "",

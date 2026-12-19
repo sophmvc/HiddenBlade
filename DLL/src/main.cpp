@@ -105,7 +105,9 @@
 #include "RE/Skyrim.h"
 
 #include <atomic>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <mutex>
 #include <unordered_map>
@@ -300,6 +302,10 @@ namespace
 		bool  drawBeforeKill = false;
 		bool  killNeedSneak = false;
 		bool  killStandingDrawn = true;
+		bool  sleepPick = true;         // 12-15 [Throw] bSleepPickpocket: the needle's sleeper can be pickpocketed (sleep_pick.inc)
+		float sleepPickReach = 170.f;   // fSleepPickReach
+		bool  spareBystanders = true;   // 12-15 bSpareBystanders: a contract target near - only fair game is assassinated
+		float spareRange = 700.f;       // fSpareRange
 		bool  leftMirror = true;
 		float leftDelay = 0.06f;
 		bool  marker = true;
@@ -608,15 +614,71 @@ namespace
 
 	std::vector<std::string> g_patchInis;   // HiddenBlade_*.ini, read after the main file
 
+	// 12-19: each patch file parsed here (FindPatchInis), not through GetPrivateProfileString: MCM Helper writes its settings file with a
+	// UTF-8 BOM, which the profile API glues onto the first section's name (that section's keys were never read), and a key changed in
+	// the MCM was still the old one after the reload (iKbWristKey: V kept its bar). Section and key without case, as the profile API.
+	// file -> "section\x1fkey" (lower case) -> value
+	std::vector<std::unordered_map<std::string, std::string>> g_patchVals;
+
+	std::string IniLower(std::string a_s)
+	{
+		for (auto& c : a_s)
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		return a_s;
+	}
+
+	std::string IniTrim(const std::string& a_s)
+	{
+		const auto b = a_s.find_first_not_of(" \t\r\n");
+		if (b == std::string::npos)
+			return {};
+		const auto e = a_s.find_last_not_of(" \t\r\n");
+		return a_s.substr(b, e - b + 1);
+	}
+
+	std::unordered_map<std::string, std::string> ParseIni(const std::string& a_path)
+	{
+		std::unordered_map<std::string, std::string> m;
+		std::ifstream                                f(a_path, std::ios::binary);
+		if (!f)
+			return m;
+		std::string line, sec;
+		bool        first = true;
+		while (std::getline(f, line)) {
+			if (first && line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF && static_cast<unsigned char>(line[1]) == 0xBB &&
+				static_cast<unsigned char>(line[2]) == 0xBF)
+				line.erase(0, 3);   // the BOM
+			first = false;
+			line = IniTrim(line);
+			if (line.empty() || line[0] == ';' || line[0] == '#')
+				continue;
+			if (line[0] == '[') {
+				const auto e = line.find(']');
+				sec = IniLower(IniTrim(line.substr(1, e == std::string::npos ? std::string::npos : e - 1)));
+				continue;
+			}
+			const auto eq = line.find('=');
+			if (eq == std::string::npos || sec.empty())
+				continue;
+			auto k = IniLower(IniTrim(line.substr(0, eq)));
+			if (k.empty())
+				continue;
+			auto v = IniTrim(line.substr(eq + 1));
+			if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') || (v.front() == '\'' && v.back() == '\'')))
+				v = v.substr(1, v.size() - 2);   // as the profile API: one pair of quotes round the value goes
+			m.insert_or_assign(sec + '\x1f' + k, std::move(v));   // a key twice in a section: the profile API takes the first, the MCM never writes two
+		}
+		return m;
+	}
+
 	// a patch file's value for sec/key, if it has one (the last patch file that sets it wins)
 	bool PatchValue(const char* sec, const char* key, std::string& out)
 	{
-		bool found = false;
-		for (auto& f : g_patchInis) {
-			char buf[512]{};
-			GetPrivateProfileStringA(sec, key, "\x01", buf, sizeof(buf), f.c_str());
-			if (buf[0] != '\x01') {
-				out = buf;
+		bool       found = false;
+		const auto k = IniLower(sec) + '\x1f' + IniLower(key);
+		for (auto& m : g_patchVals) {
+			if (auto it = m.find(k); it != m.end()) {
+				out = it->second;
 				found = true;
 			}
 		}
@@ -695,6 +757,9 @@ namespace
 		// what the player set in the MCM (MCM Helper writes only the changed keys here): last, so it wins
 		if (std::filesystem::exists("Data\\MCM\\Settings\\HiddenBlade.ini", ec))
 			g_patchInis.push_back("Data\\MCM\\Settings\\HiddenBlade.ini");
+		g_patchVals.clear();
+		for (auto& f : g_patchInis)
+			g_patchVals.push_back(ParseIni(f));   // 12-19: read now, as it is on disk (see PatchValue)
 	}
 
 	void LoadConfig()
@@ -812,6 +877,10 @@ namespace
 		g_cfg.gameStab = ReadI("Sound", "bGameStab", 0, p) != 0;
 		g_cfg.killNeedSneak = ReadI("Assassinate", "bRequireSneak", 0, p) != 0;
 		g_cfg.killStandingDrawn = ReadI("Assassinate", "bStandingNeedsDrawnWeapon", 1, p) != 0;
+		g_cfg.sleepPick = ReadI("Throw", "bSleepPickpocket", 1, p) != 0;
+		g_cfg.sleepPickReach = std::clamp(ReadF("Throw", "fSleepPickReach", 170.f, p), 60.f, 400.f);
+		g_cfg.spareBystanders = ReadI("Assassinate", "bSpareBystanders", 1, p) != 0;
+		g_cfg.spareRange = std::clamp(ReadF("Assassinate", "fSpareRange", 700.f, p), 150.f, 3000.f);
 		g_cfg.leftMirror = ReadI("Assassinate", "bLeftHandMirrored", 1, p) != 0;
 		g_cfg.leftDelay = std::clamp(ReadF("Assassinate", "fLeftKillDelay", 0.06f, p), 0.f, 0.5f);
 		g_cfg.dualProto = ReadI("DualKill", "bPrototype", 0, p) != 0;
@@ -905,6 +974,7 @@ namespace
 		g_cfg.throwKb[3] = ReadI("Throw", "iKeyFrenzy", 0, p);
 		g_cfg.kbWristKey = ReadI("Throw", "iKbWristKey", 47, p);
 		g_cfg.kbToolKey = ReadI("Throw", "iKbToolKey", 48, p);
+		SKSE::log::info("keyboard bars: the wrist's key {}, the tools' key {}", g_cfg.kbWristKey, g_cfg.kbToolKey);   // 12-19: the MCM's key seen
 		g_cfg.kbUseMod = ReadI("Throw", "iKbUseModifier", 42, p);
 		g_cfg.kbMouseSelect = std::clamp(ReadF("Throw", "fKbMouseSelect", 60.f, p), 5.f, 1000.f);
 		g_cfg.previewEnable = ReadI("HUD", "bPreview", 1, p) != 0;
@@ -3583,9 +3653,57 @@ namespace
 	{
 		bool Wears(RE::Actor* a);
 	}
+	// fair game too: the quests' neutral targets (a chase's runner above all) taken with the weapons sheathed, still neutral (no fight, no
+	// followers on them; a witness's bounty as ever). Without that plugin no keyword: as before
+	namespace recruitq
+	{
+		constexpr RE::FormID kContractKwID = 0x806;
+		RE::BGSKeyword*      g_contractKw = nullptr;
+		// 12-15 the assassination missives (HiddenBlade_Missives.esp): HBMS_Target 0x801 on its targets' NPC_ records - the same meaning
+		RE::BGSKeyword*      g_missiveKw = nullptr;
+		// 12-08 (item 4): HBRQ_RecruitAlly 0x825 on the recruits' NPC_ records (the 12, R12's Lara and her three children), before
+		// they join and after: never a witness of the player's kills (FindWitness only - not a friend for anything else)
+		constexpr RE::FormID kAllyKwID = 0x825;
+		RE::BGSKeyword*      g_allyKw = nullptr;
+		void Load()
+		{
+			auto* dh = RE::TESDataHandler::GetSingleton();
+			if (dh && dh->LookupModByName("HiddenBlade_Recruit.esp"))
+				g_contractKw = dh->LookupForm<RE::BGSKeyword>(kContractKwID, "HiddenBlade_Recruit.esp");
+			SKSE::log::info("recruit quests: the contract target keyword {}", g_contractKw ? "found" : "not there (no HiddenBlade_Recruit.esp) - off");
+			if (dh && dh->LookupModByName("HiddenBlade_Missives.esp"))
+				g_missiveKw = dh->LookupForm<RE::BGSKeyword>(0x801, "HiddenBlade_Missives.esp");
+			SKSE::log::info("missives: the target keyword {}", g_missiveKw ? "found" : "not there (no HiddenBlade_Missives.esp) - off");
+			if (dh && dh->LookupModByName("HiddenBlade_Recruit.esp"))
+				g_allyKw = dh->LookupForm<RE::BGSKeyword>(kAllyKwID, "HiddenBlade_Recruit.esp");
+			SKSE::log::info("recruit quests: the recruits' keyword (no witness) {}", g_allyKw ? "found" : "not there - off");
+		}
+		bool Marked(RE::Actor* a) { return a && !a->IsDead() && ((g_contractKw && a->HasKeyword(g_contractKw)) || (g_missiveKw && a->HasKeyword(g_missiveKw))); }
+
+		bool Ally(RE::Actor* a) { return g_allyKw && a && a->HasKeyword(g_allyKw); }
+	}
 	bool FairGame(RE::Actor* a, RE::PlayerCharacter* pc)
 	{
-		return IsEnemy(a, pc) || (!a->IsPlayerTeammate() && ward::Wears(a));
+		return IsEnemy(a, pc) || (!a->IsPlayerTeammate() && (ward::Wears(a) || recruitq::Marked(a)));
+	}
+
+	// kill takes the nearest humanoid in reach - in a town that can be whoever walks between the two. While a marked target
+	// (recruitq::Marked) is loaded within fSpareRange, only fair game counts: the target itself, enemies, the calmed
+	bool BystandersSpared(RE::PlayerCharacter* pc)
+	{
+		if (!g_cfg.spareBystanders || (!recruitq::g_contractKw && !recruitq::g_missiveKw))
+			return false;
+		auto* pl = RE::ProcessLists::GetSingleton();
+		if (!pl)
+			return false;
+		const auto pp = pc->GetPosition();
+		for (auto& h : pl->highActorHandles) {
+			auto  ptr = h.get();
+			auto* a = ptr.get();
+			if (a && a != pc && a->Is3DLoaded() && recruitq::Marked(a) && a->GetPosition().GetDistance(pp) <= g_cfg.spareRange)
+				return true;
+		}
+		return false;
 	}
 
 	// 11-20 (a player's report: "a follower near me gets killed by mistake"). The kill's own target search left followers out by the
@@ -3976,6 +4094,7 @@ namespace
 		const float facing = std::cos(g_cfg.frontFacing * 0.0174532925f);
 		RE::Actor* best = nullptr;
 		int bestType = kBack;
+		const bool spare = !a_hostileOnly && BystandersSpared(pc);   // 12-15
 		const bool beds = g_cfg.bedKill && g_killSpell[kL] && g_killSpell[kR] && g_bedIdle[0];
 		const bool seats = g_cfg.sitKill && g_sitSpell[kL] && g_sitSpell[kR] && g_bedIdle[0];
 		// second, and the running kills put the victim 104-140 ahead anyway: fSprintReach
@@ -4017,8 +4136,8 @@ namespace
 				no(a, dist, "not ActorTypeNPC, no kill set for its race");
 				continue;
 			}
-			if (a_hostileOnly && !FairGame(a, pc)) {
-				no(a, dist, "standing + sheathed and not an enemy");
+			if ((a_hostileOnly || spare) && !FairGame(a, pc)) {
+				no(a, dist, spare ? "a contract target is near - bystanders are left alone (bSpareBystanders)" : "standing + sheathed and not an enemy");
 				continue;
 			}
 			if (g_cfg.killSkipFollowers && IsFriend(a)) {   // 11-20: the player's summons / thralls and flagless followers too
@@ -4823,7 +4942,7 @@ namespace
 		for (auto& h : pl->highActorHandles) {
 			auto ap = h.get();
 			auto* a = ap.get();
-			if (!a || a == pc || a == victim || a->IsDead() || !a->Is3DLoaded() || IsFriend(a))
+			if (!a || a == pc || a == victim || a->IsDead() || !a->Is3DLoaded() || IsFriend(a) || recruitq::Ally(a))   // 12-08 the recruits
 				continue;
 			// other one (B is still alive when A's crime is told; A in its killmove or knocked out when B's is), anyone in a killmove, held
 			// for a kill, its AI off for one, or down in bleedout / out cold
@@ -5138,6 +5257,7 @@ namespace
 	}
 
 #include "disguise.inc"   // 11-19: in Assassin's Creed robes enemies do not attack on sight
+#include "sleep_pick.inc"   // 12-15: the needle's sleeper can be pickpocketed
 #include "talk_probe.inc"   // 11-19 c: why an actor will not talk (a probe, the log only)
 #include "ai_restore.inc"   // 11-12: a victim the kill did not take / one the smoke let go: its AI back in step
 
@@ -8007,7 +8127,7 @@ namespace
 		const float pz = pc->GetAngleZ();
 		const RE::NiPoint3 pf = rap ? rapOut : RE::NiPoint3{ std::sin(pz), std::cos(pz), 0.f };
 		const float cone = std::cos(g_cfg.airCone * 0.0174532925f);
-		const bool hostileOnly = CasualStance(pc);
+		const bool hostileOnly = CasualStance(pc) || BystandersSpared(pc);   // 12-15
 		RE::Actor* best = nullptr;
 		float bestD = 1e9f;
 		for (auto& h : pl->highActorHandles) {
@@ -10539,6 +10659,7 @@ namespace
 		Grapple::Tick(pc, delta);    // 11-22 the rope launcher (stage 1: the aim)
 		Chute::Tick(pc, delta);      // 11-26 the parachute (after UpdateAir: a leap from it lets it go first)
 		SlideCut::Tick(pc, delta);   // 12-07 (2.1.1) the slide cut
+		SleepPick::Tick(pc);   // 12-15
 		UpdateKill(pc, delta);
 		PairExitUpdate(pc);    // 11-30 scheme A
 		UpdateSneakKeep(pc);   // 11-18
@@ -11202,6 +11323,8 @@ namespace
 					continue;
 				}
 				const auto& name = b->QUserEvent();
+				if (b->IsDown() && name == ue->activate)
+					SleepPick::OnActivateDown();   // 12-15
 				if (b->IsDown())
 					;   // (a diagnosis of the development build, not in this version)
 				const int s = name == ue->leftAttack ? kL : name == ue->rightAttack ? kR : -1;
@@ -13408,7 +13531,12 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_intfc)
 		switch (m->type) {
 		case SKSE::MessagingInterface::kDataLoaded:
 			OnDataLoaded();
+			{   // 12-11: the contract rewards' script scan at load, not as a stall on the first reward's Papyrus thread
+				std::scoped_lock lk(bh::g_poolMx);
+				bh::ScanScripted();
+			}
 			ward::Load();   // 11-17
+			recruitq::Load();
 			Leap::Load();   // 11-21
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:

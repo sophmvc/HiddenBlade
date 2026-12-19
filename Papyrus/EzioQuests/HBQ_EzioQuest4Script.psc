@@ -250,16 +250,62 @@ Function OnLoaded()
 	EndIf
 EndFunction
 
-; Laura's relationship with the player - only ever raised: 1 once quest three is done, 3 when the Brotherhood opens (Gift)
+;   1 Friend    quest three done (she has met the player)
+;   2 Confidant quest four done, joined (HBQ4_Join 1) - was 3 at once until 12-09
+;   3 Ally      and the recruits' last quest done (HiddenBlade_Recruit.esp: R12 0xB00 stage 100 / 190, or HBRQ_Kidnap 5 = she is back)
+; a save from before 12-09 (rank 3 from quest four, R12 not done): once down to 2, the rank this progress has
+Int relMig = 0
+Int relLast = -9
+
+Bool Function RecruitFinalDone()
+	If Game.GetModByName("HiddenBlade_Recruit.esp") == 255
+		Return False
+	EndIf
+	Quest r12 = Game.GetFormFromFile(0x000B00, "HiddenBlade_Recruit.esp") as Quest
+	If r12 && (r12.GetStageDone(100) || r12.GetStageDone(190))
+		Return True
+	EndIf
+	GlobalVariable k = Game.GetFormFromFile(0x00081E, "HiddenBlade_Recruit.esp") as GlobalVariable
+	Return k && k.GetValueInt() == 5
+EndFunction
+
 Function LauraRank()
 	Actor l = A(AL_LAURA)
 	If !l || l.IsDead()
 		Return
 	EndIf
-	Actor player = Game.GetPlayer()
-	If ThirdQuestDone() && l.GetRelationshipRank(player) < 1
-		l.SetRelationshipRank(player, 1)
+	If relMig >= 1 && relLast >= 3
+		Return   ; (12-09 QA: at the top already - no checks every update)
 	EndIf
+	Actor player = Game.GetPlayer()
+	Int cur = l.GetRelationshipRank(player)
+	Int target = 0
+	If ThirdQuestDone()
+		target = 1
+		If GetStageDone(200) && G(0x000845).GetValueInt() == 1
+			target = 2
+			If (cur < 3 || relMig < 1) && RecruitFinalDone()   ; (before the migration a 3 must be checked, else it would be taken down)
+				target = 3
+			EndIf
+		EndIf
+	EndIf
+	If relMig < 1
+		If cur == 3 && target == 2
+			l.SetRelationshipRank(player, 2)
+			Debug.Trace("HBQ4: Laura's rank 3 -> 2 (a save from before 12-09: 3 waits for the recruits' last quest)")
+			cur = 2
+			relMig = 1
+		ElseIf GetStageDone(200) || !GetStageDone(85)
+			; (12-09 QA: a save between Gift (85, the old 3) and Finish (200) keeps the check for after Finish)
+			relMig = 1
+		EndIf
+	EndIf
+	If cur < target
+		l.SetRelationshipRank(player, target)
+		Debug.Trace("HBQ4: Laura's rank " + cur + " -> " + target)
+		cur = target
+	EndIf
+	relLast = cur
 EndFunction
 
 Bool Function ThirdQuestDone()
@@ -1096,9 +1142,6 @@ Function Gift()
 		l.SetFactionRank(member, 3)
 	EndIf
 	l.AddToFaction(V(0x05C84D) as Faction)
-	If l.GetRelationshipRank(player) < 3
-		l.SetRelationshipRank(player, 3)
-	EndIf
 	Debug.Trace("HBQ4: the Brotherhood open (HB_BhOpen " + open + "), Laura a member")
 EndFunction
 
