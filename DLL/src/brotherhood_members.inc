@@ -18,6 +18,7 @@
 		RE::TESObjectARMO* g_lendBracer = nullptr;
 		RE::TESObjectWEAP* g_lendSword = nullptr;
 		RE::BGSKeyword*    g_kwBracer = nullptr;   // HB_HiddenBladeKW 0x800: on every bracer of ours
+		RE::BGSListForm*   g_uniform = nullptr;    // 12-19 HB_BhUniform 0xA61: the Brotherhood's uniform (the roster script fills it)
 		bool            g_active = false;
 		double          g_activeAt = -1e9;
 		// home markers (XMarkers the roster placed, one per member): where a member goes back to - known after a load too
@@ -54,6 +55,7 @@
 			g_lendBracer = Look<RE::TESObjectARMO>(0xA5E);
 			g_lendSword = Look<RE::TESObjectWEAP>(0xA5F);
 			g_kwBracer = Look<RE::BGSKeyword>(0x800);
+			g_uniform = Look<RE::BGSListForm>(0xA61);
 			auto* dh = RE::TESDataHandler::GetSingleton();
 			g_ezioCraft = dh && dh->LookupModByName("HiddenBlade_Ezio.esp") ? dh->LookupForm<RE::TESGlobal>(0x801, "HiddenBlade_Ezio.esp") : nullptr;
 			RegisterDialogueSink();
@@ -276,6 +278,73 @@
 			RE::ActorEquipManager::GetSingleton()->EquipObject(a, item, nullptr, 1, nullptr, false, true, false, true);
 			r.lent.push_back(item);
 		}
+		// FormList the roster script fills; the save keeps it). Set: a member wears it when called, and at the camp (Laura too);
+		// empty: the robe or the member's own clothes when called, the robe at the camp (HBRQ_ControlScript), as before
+		std::vector<RE::TESObjectARMO*> UniformPieces()
+		{
+			std::vector<RE::TESObjectARMO*> out;
+			if (g_uniform)
+				g_uniform->ForEachForm([&](RE::TESForm* f) {
+					if (auto* arm = f ? f->As<RE::TESObjectARMO>() : nullptr; arm && std::find(out.begin(), out.end(), arm) == out.end())
+						out.push_back(arm);
+					return RE::BSContainer::ForEachResult::kContinue;
+				});
+			return out;
+		}
+		std::uint32_t MaskOf(const std::vector<RE::TESObjectARMO*>& v)
+		{
+			std::uint32_t m = 0;
+			for (auto* p : v)
+				m |= p->GetSlotMask().underlying();
+			return m;
+		}
+		bool IsLendCopy(const RE::TESForm* f) { return f && (f == g_lendRobe || f == g_lendHood || f == g_lendBracer || f == g_lendSword); }
+		int CountOf(RE::Actor* a, RE::TESBoundObject* item)
+		{
+			int n = 0;
+			for (auto& [obj, data] : a->GetInventory([item](RE::TESBoundObject& o) { return &o == item; }))
+				n += data.first;
+			return n;
+		}
+		// how many of a uniform piece are the actor's own: its base's inventory and outfit (all a save from the middle of a call or
+		// of a camp visit can tell - what it was given since is not known)
+		int OwnCount(RE::Actor* a, RE::TESObjectARMO* p)
+		{
+			auto* npc = a->GetActorBase();
+			if (!npc)
+				return 0;
+			int n = std::max(0, static_cast<int>(static_cast<RE::TESContainer*>(npc)->GetObjectCount(p)));
+			if (auto* o = npc->defaultOutfit)
+				for (auto* f : o->outfitItems)
+					if (f == p)
+						n += 1;
+			return n;
+		}
+		int TakeUniformExtra(RE::Actor* a)
+		{
+			int n = 0;
+			for (auto* p : UniformPieces())
+				if (const int extra = CountOf(a, p) - OwnCount(a, p); extra > 0) {
+					a->RemoveItem(p, extra, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+					n += extra;
+				}
+			return n;
+		}
+		bool WearsOurBracer(RE::Actor* a)
+		{
+			if (!g_kwBracer)
+				return false;
+			auto* w = a->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModArmRight);   // slot 59
+			return w && w->HasKeyword(g_kwBracer);
+		}
+		bool HasOurBracer(const std::vector<RE::TESObjectARMO*>& v)
+		{
+			for (auto* p : v)
+				if (g_kwBracer && p->HasKeyword(g_kwBracer))
+					return true;
+			return false;
+		}
+		void CampUndressNow(RE::Actor* a);   // below
 		void BuffAVs(RE::Actor* a, int lv, float sign)
 		{
 			auto* av = a->AsActorValueOwner();
@@ -292,6 +361,8 @@
 		{
 			if (r.dressed || !g_tempFaction)
 				return;
+			if (Rank(a, g_tempFaction) == kTmpRobe)
+				CampUndressNow(a);   // 12-19: called from the camp - the camp's clothes off first
 			r.dressed = true;
 			int tmp = 0;
 			if (!a->IsEssential() && !a->IsProtected()) {
@@ -305,23 +376,31 @@
 			if (auto* av = a->AsActorValueOwner())
 				av->RestoreActorValue(RE::ActorValue::kHealth, 1e6f);
 			const int st = Bits(a, g_stateFaction);
-			if ((st & kStRobe) && g_lendRobe && g_lendHood) {
-				// what the robe and hood push off, put back on afterwards
-				const auto mask = g_lendRobe->GetSlotMask().underlying() | g_lendHood->GetSlotMask().underlying();
+			const auto uni = UniformPieces();   // 12-19: set, it is worn whatever the member's robe setting says
+			const bool robe = (st & kStRobe) && g_lendRobe && g_lendHood;
+			if (!uni.empty() || robe) {
+				// what the robe and hood (the uniform) push off, put back on afterwards (never one of our copies)
+				const auto mask = !uni.empty() ? MaskOf(uni) : g_lendRobe->GetSlotMask().underlying() | g_lendHood->GetSlotMask().underlying();
 				for (std::uint32_t bit = 0; bit < 32; ++bit)
 					if (mask & (1u << bit))
 						if (auto* w = a->GetWornArmor(static_cast<RE::BGSBipedObjectForm::BipedObjectSlot>(1u << bit));
-							w && std::find(r.wornBefore.begin(), r.wornBefore.end(), w) == r.wornBefore.end())
+							w && !IsLendCopy(w) && std::find(r.wornBefore.begin(), r.wornBefore.end(), w) == r.wornBefore.end())
 							r.wornBefore.push_back(w);
-				Lend(r, a, g_lendRobe);
-				Lend(r, a, g_lendHood);
+				if (!uni.empty()) {
+					auto* em = RE::ActorEquipManager::GetSingleton();
+					for (auto* p : uni)
+						if (CountOf(a, p) < 1)
+							Lend(r, a, p);   // taken back when it goes (one each)
+						else
+							em->EquipObject(a, p, nullptr, 1, nullptr, false, true, false, true);   // its own: only put on
+				} else {
+					Lend(r, a, g_lendRobe);
+					Lend(r, a, g_lendHood);
+				}
 				tmp |= kTmpRobe;
 			}
-			// the blade's bracer (its kill shows the blade on it) unless one of ours is on already
-			bool hasBracer = false;
-			if (g_kwBracer)
-				if (auto* w = a->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModArmRight))   // slot 59
-					hasBracer = w->HasKeyword(g_kwBracer);
+			// the blade's bracer (its kill shows the blade on it) unless one of ours is on already (or comes with the uniform)
+			const bool hasBracer = WearsOurBracer(a) || HasOurBracer(uni);
 			if (!hasBracer) {
 				if (auto* w = a->GetWornArmor(RE::BGSBipedObjectForm::BipedObjectSlot::kModArmRight); w && std::find(r.wornBefore.begin(), r.wornBefore.end(), w) == r.wornBefore.end())
 					r.wornBefore.push_back(w);
@@ -333,7 +412,8 @@
 			tmp |= std::clamp(r.buffLevel, 1, 10) << 3;
 			a->AddToFaction(g_tempFaction, static_cast<std::int8_t>(tmp));
 			SKSE::log::info("brotherhood: member {:08X} '{}' called - level {} (buff on){}, robe {}, lent {} item(s), {} worn piece(s) to put back",
-				a->GetFormID(), a->GetName(), r.buffLevel, r.madeEssential ? ", essential while out" : "", (st & kStRobe) ? "yes" : "own clothes",
+				a->GetFormID(), a->GetName(), r.buffLevel, r.madeEssential ? ", essential while out" : "",
+				!uni.empty() ? fmt::format("the uniform ({} pieces)", uni.size()) : std::string((st & kStRobe) ? "yes" : "own clothes"),
 				r.lent.size(), r.wornBefore.size());
 		}
 		// the lent copies out of an inventory, whatever their count
@@ -369,7 +449,8 @@
 			if (!g_lendRobe || !g_lendHood)
 				return;
 			std::uint32_t empty = 0;
-			const auto mask = g_lendRobe->GetSlotMask().underlying() | g_lendHood->GetSlotMask().underlying();
+			const auto mask = g_lendRobe->GetSlotMask().underlying() | g_lendHood->GetSlotMask().underlying() | MaskOf(UniformPieces()) |
+			                  (g_lendBracer ? g_lendBracer->GetSlotMask().underlying() : 0u);
 			for (std::uint32_t bit = 0; bit < 32; ++bit)
 				if ((mask & (1u << bit)) && !a->GetWornArmor(static_cast<RE::BGSBipedObjectForm::BipedObjectSlot>(1u << bit)))
 					empty |= 1u << bit;
@@ -378,7 +459,7 @@
 			auto* em = RE::ActorEquipManager::GetSingleton();
 			for (auto& [obj, data] : a->GetInventory([](RE::TESBoundObject& o) { return o.Is(RE::FormType::Armor); })) {
 				auto* arm = obj ? obj->As<RE::TESObjectARMO>() : nullptr;
-				if (!arm || data.first <= 0 || (data.second && data.second->IsWorn()) || arm == g_lendRobe || arm == g_lendHood || arm == g_lendBracer)
+				if (!arm || data.first <= 0 || (data.second && data.second->IsWorn()) || IsLendCopy(arm) || !arm->GetPlayable())
 					continue;
 				const auto s = arm->GetSlotMask().underlying();
 				if ((s & empty) && !(s & ~empty & mask)) {
@@ -394,11 +475,17 @@
 			if (!r.dressed)
 				return;
 			r.dressed = false;
-			const int taken = TakeLent(a);
+			int taken = TakeLent(a);
+			for (auto* it : r.lent)   // 12-19: the uniform's pieces lent (one each - its own of the same stay)
+				if (it && !IsLendCopy(it) && CountOf(a, it) > 0) {
+					a->RemoveItem(it, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+					++taken;
+				}
 			auto* em = RE::ActorEquipManager::GetSingleton();
 			for (auto* w : r.wornBefore)
 				if (!a->GetInventory([w](RE::TESBoundObject& o) { return &o == w; }).empty())
 					em->EquipObject(a, w, nullptr, 1, nullptr, false, true, false, true);
+			DressOwn(a);   // 12-19: a slot the uniform held and nothing was put back into
 			UnBuff(a, r.buffLevel);   // before the essential flag goes
 			if (r.madeEssential)
 				a->GetActorRuntimeData().boolFlags.reset(RE::Actor::BOOL_FLAGS::kEssential);
@@ -416,7 +503,11 @@
 		void MemberCleanSaved(RE::Actor* a)
 		{
 			const int tmp = Rank(a, g_tempFaction);
-			const int taken = TakeLent(a);
+			if (tmp == kTmpRobe)
+				return;   // 12-19: dressed at the camp (rank 4 exactly - a call's rank always has its level, >= 8): the camp's own
+			int taken = TakeLent(a);
+			if (tmp > 0 && (tmp & kTmpRobe))
+				taken += TakeUniformExtra(a);
 			if (tmp < 0 && !taken)
 				return;
 			if (tmp > 0 && (tmp & kTmpBuff))
@@ -432,6 +523,60 @@
 				a->AddToFaction(g_tempFaction, -1);
 			SKSE::log::info("brotherhood: member {:08X} '{}' from the save - undone: buff {}, essential {}, {} lent item(s)", a->GetFormID(), a->GetName(),
 				tmp > 0 && (tmp & kTmpBuff), tmp > 0 && (tmp & kTmpEssential), taken);
+		}
+
+		// ---- 12-19 the camp (HBRQ_ControlScript): a visitor wears the robe (the uniform when one is set), Laura the uniform only.
+		// Marked by temp faction rank 4 (kTmpRobe alone; a call's rank carries its level): a call takes over (MemberDress undoes it
+		// first), a load leaves it on (MemberCleanSaved), CampUndress undoes it - and nothing of a called one's
+		bool CampDressNow(RE::Actor* a, bool robe)
+		{
+			if (!a || a->IsDead() || !g_tempFaction)
+				return false;
+			const int tmp = Rank(a, g_tempFaction);
+			if (tmp >= 0 && tmp != kTmpRobe)
+				return false;   // called: the call dresses it
+			const auto uni = UniformPieces();
+			if (uni.empty() && (!robe || !g_lendRobe || !g_lendHood))
+				return false;
+			auto* em = RE::ActorEquipManager::GetSingleton();
+			auto give = [&](RE::TESBoundObject* p) {
+				if (!p)
+					return;
+				if (CountOf(a, p) < 1)
+					a->AddObjectToContainer(p, nullptr, 1, nullptr);
+				em->EquipObject(a, p, nullptr, 1, nullptr, false, true, false, true);
+			};
+			if (!uni.empty())
+				for (auto* p : uni)
+					give(p);
+			else {
+				give(g_lendRobe);
+				give(g_lendHood);
+			}
+			if (!WearsOurBracer(a) && !HasOurBracer(uni))
+				give(g_lendBracer);
+			if (tmp != kTmpRobe) {
+				a->AddToFaction(g_tempFaction, static_cast<std::int8_t>(kTmpRobe));
+				SKSE::log::info("brotherhood: {:08X} '{}' dressed at the camp - {}", a->GetFormID(), a->GetName(),
+					uni.empty() ? std::string("the robe") : fmt::format("the uniform ({} pieces)", uni.size()));
+			}
+			return true;
+		}
+		void CampUndressNow(RE::Actor* a)
+		{
+			if (!a || !g_tempFaction)
+				return;
+			const int tmp = Rank(a, g_tempFaction);
+			if (tmp > kTmpRobe)
+				return;   // called: the call's own
+			int taken = TakeLent(a);
+			if (tmp == kTmpRobe)
+				taken += TakeUniformExtra(a);
+			DressOwn(a);
+			if (tmp >= 0)
+				a->AddToFaction(g_tempFaction, -1);
+			if (tmp >= 0 || taken)
+				SKSE::log::info("brotherhood: {:08X} '{}' out of the camp's clothes - {} piece(s) taken back", a->GetFormID(), a->GetName(), taken);
 		}
 
 		RE::TESObjectREFR* HomeOf(RE::Actor* a)
@@ -550,7 +695,7 @@
 			const std::string xpLine = lv >= 10 ? Text("xpFull") : fmt::format(fmt::runtime(Text("xp")), xp, XpNeed(lv));
 			return fmt::format(fmt::runtime(Text("desc")), a->GetDisplayFullName(), lv, RoleName(role), (st & kStPersuaded) ? Text("persuaded") : std::string(),
 				xpLine, BaseAV(a, RE::ActorValue::kSneak), a->GetLevel(), static_cast<int>(std::max(0.f, days)), done,
-				Text((st & kStExcluded) ? "callNo" : "callYes"), Text((st & kStRobe) ? "wearRobe" : "wearOwn"));
+				Text((st & kStExcluded) ? "callNo" : "callYes"), Text(!UniformPieces().empty() ? "wearUniform" : (st & kStRobe) ? "wearRobe" : "wearOwn"));
 		}
 
 #include "brotherhood_contracts.inc"   // 11-19 P4-P5: the contracts file, chance, hours, rewards
@@ -585,9 +730,15 @@
 					SKSE::log::info("brotherhood: the roster gave {} home marker(s)", g_homes.size());
 				});
 			}
+			bool CampDress(RE::StaticFunctionTag*, RE::Actor* a, bool robe) { return CampDressNow(a, robe); }
+			void CampUndress(RE::StaticFunctionTag*, RE::Actor* a) { CampUndressNow(a); }
+			bool CampDressed(RE::StaticFunctionTag*, RE::Actor* a) { return a && Rank(a, g_tempFaction) == kTmpRobe; }
 			void Register(RE::BSScript::IVirtualMachine* vm)
 			{
 				constexpr const char* c = "HiddenBladeBH";
+				vm->RegisterFunction("CampDress", c, CampDress);       // 12-19
+				vm->RegisterFunction("CampUndress", c, CampUndress);
+				vm->RegisterFunction("CampDressed", c, CampDressed);
 				vm->RegisterFunction("T", c, T, true);
 				vm->RegisterFunction("IsActive", c, IsActive, true);
 				vm->RegisterFunction("InitialLevel", c, InitialLevelOf);

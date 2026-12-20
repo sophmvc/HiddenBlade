@@ -35,12 +35,28 @@ Event OnActivate(ObjectReference akActionRef)
 	; but the player's own summons / raised dead; the quest has the others wait on the shore
 	GlobalVariable alone = Game.GetFormFromFile(0x00082F, "HiddenBlade_Recruit.esp") as GlobalVariable
 	Bool onlyOwn = alone && alone.GetValue() > 0.0 && (Kind == 1 || Kind == 3)
-	pc.MoveTo(Dest, DX, DY, DZ, False)
-	pc.SetAngle(0.0, 0.0, DA)
+	ObjectReference dst = Dest
+	Float toX = DX
+	Float toY = DY
+	Float toZ = DZ
+	Float toA = DA
+	If Kind == 3
+		; that version's Dest and offsets in these properties - down always to this plugin's own arrival marker
+		ObjectReference arrival = Game.GetFormFromFile(0x000811, "HiddenBlade_RecruitIsland.esp") as ObjectReference
+		If arrival
+			dst = arrival
+			toX = 0.0
+			toY = 0.0
+			toZ = 0.0
+			toA = arrival.GetAngleZ()
+		EndIf
+	EndIf
+	pc.MoveTo(dst, toX, toY, toZ, False)
+	pc.SetAngle(0.0, 0.0, toA)
 	; 12-08 g (air audit): a 2 x 2 block behind the player and to the left, turned with DA - the old fixed world offsets put two of
 	; them off the island's narrow landing (off the navmesh, dropping); this one is on the navmesh at all four places (checked offline)
-	Float sn = Math.Sin(DA)
-	Float cs = Math.Cos(DA)
+	Float sn = Math.Sin(toA)
+	Float cs = Math.Cos(toA)
 	Int i = 0
 	While i < fol.Length
 		Actor f = fol[i]

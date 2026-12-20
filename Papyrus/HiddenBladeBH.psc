@@ -56,6 +56,12 @@ string Function Describe(Actor akActor, float afXp, float afDays, int aiDone) gl
 bool Function InScene(Actor akActor) global native
 Function SetHome(Actor akActor, ObjectReference akMarker) global native
 Function RosterReady() global native
+; 12-19 the camp (HiddenBlade_Recruit.esp): dressed in the Brotherhood's uniform (HB_BhUniform 0xA61) when one is set, else the
+; robe if abRobe (False and no uniform: nothing, returns False). Never one called by LT + Y (the call dresses it). Undress: back
+; in its own clothes. Dressed: marked so (temp faction rank 4) - a load keeps it on
+bool Function CampDress(Actor akActor, bool abRobe) global native
+Function CampUndress(Actor akActor) global native
+bool Function CampDressed(Actor akActor) global native
 ; 11-19 the recruiting talk: the speaker's role written on HB_BhRoleFaction (9 = evil) and returned
 int Function Assess(Actor akActor) global native
 

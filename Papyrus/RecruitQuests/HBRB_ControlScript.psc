@@ -103,8 +103,6 @@ EndFunction
 Function Unlock()
 	on = True
 	Actor pc = Game.GetPlayer()
-	pc.AddItem(Game.GetFormFromFile(0x000802, PLUGIN()), 1, True)
-	(Game.GetFormFromFile(0x000808, PLUGIN()) as Message).Show()
 	If Game.GetFormFromFile(0x000800, "HiddenBlade_Eagle.esp")
 		(Game.GetFormFromFile(0x000809, PLUGIN()) as Message).Show()
 	EndIf

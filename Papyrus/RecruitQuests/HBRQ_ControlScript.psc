@@ -385,33 +385,10 @@ Function SolveigDress(Actor s)
 	If !s || s != Solveig() || !solMoved || s.IsDead() || !s.Is3DLoaded() || s.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(s)
 		Return
 	EndIf
-	Int i = 0
-	Armor p
-	If !solRobe
-		solWorn = new Form[3]
-		While i < 3
-			p = LendPiece(i)
-			If p
-				Form w = s.GetWornForm(p.GetSlotMask())
-				If w && w != LendPiece(0) && w != LendPiece(1) && w != LendPiece(2)
-					solWorn[i] = w
-				EndIf
-			EndIf
-			i += 1
-		EndWhile
+	; 12-19: HiddenBlade.dll dresses her - the robe, or the Brotherhood's uniform when one is set (and takes it back: SolveigUndress)
+	If HiddenBladeBH.CampDress(s, True)
 		solRobe = True
 	EndIf
-	i = 0
-	While i < 3
-		p = LendPiece(i)
-		If p && !s.IsEquipped(p)
-			If s.GetItemCount(p) < 1
-				s.AddItem(p, 1, True)
-			EndIf
-			s.EquipItem(p, True, True)
-		EndIf
-		i += 1
-	EndWhile
 EndFunction
 
 Function SolveigUndress(Actor s)
@@ -422,6 +399,7 @@ Function SolveigUndress(Actor s)
 	If !s
 		Return
 	EndIf
+	HiddenBladeBH.CampUndress(s)   ; 12-19 (what follows: a save from before, dressed by this script)
 	Int i = 0
 	While i < 3
 		Armor p = LendPiece(i)
@@ -791,6 +769,9 @@ Bool Function CampWatch()
 				CampDrop(i, False)   ; called, sent out, taken along, the one who brings the news: the roster's (or the story's) again
 			Else
 				any = True
+				If !HiddenBladeBH.CampDressed(a)
+					HiddenBladeBH.CampDress(a, True)
+				EndIf
 				If !visSnap[i] && a.Is3DLoaded()
 					visSnap[i] = True   ; the first time anybody sees him: onto the ground (he was put there in an unloaded cell)
 					PO3_SKSEFunctions.MoveToNearestNavmeshLocation(a)
@@ -820,6 +801,18 @@ Function CampClear()
 	EndWhile
 EndFunction
 
+Function CampLaura(Actor l)
+	If !l || l.IsDead() || l.IsDisabled() || l.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(l)
+		Return
+	EndIf
+	FormList uni = Game.GetFormFromFile(0xA61, "HiddenBlade.esp") as FormList
+	If uni && uni.GetSize() > 0
+		HiddenBladeBH.CampDress(l, False)
+	ElseIf HiddenBladeBH.CampDressed(l)
+		HiddenBladeBH.CampUndress(l)
+	EndIf
+EndFunction
+
 Bool Function CampAway(Actor a)
 	HBBH_Roster ros = Game.GetFormFromFile(0xA59, "HiddenBlade.esp") as HBBH_Roster
 	Return ros && ros.HasBit(a, ros.ST_AWAY)
@@ -835,6 +828,7 @@ Function CampDrop(Int i, Bool abHome)
 	If HasPapyrusUtil()   ; 12-19 QA M4
 		ActorUtil.RemovePackageOverride(a, CampPack())
 	EndIf
+	HiddenBladeBH.CampUndress(a)   ; 12-19: the camp's robe / uniform off (nothing of one called by LT + Y: the call has it)
 	HBBH_Roster ros = Game.GetFormFromFile(0xA59, "HiddenBlade.esp") as HBBH_Roster
 	ObjectReference h = visHome[i]
 	visHome[i] = None
@@ -862,6 +856,7 @@ Function CampTick()
 	If !l
 		Return
 	EndIf
+	CampLaura(l)   ; 12-19
 	If !visInit
 		vis = new Actor[3]
 		visHome = new ObjectReference[3]
@@ -944,6 +939,7 @@ Function CampTick()
 			visSnap[s] = False
 			a.MoveTo(l, ox, oy, 0.0, True)
 			ActorUtil.AddPackageOverride(a, CampPack(), 100)
+			HiddenBladeBH.CampDress(a, True)
 			a.EvaluatePackage()
 			vis[s] = a
 			got += 1

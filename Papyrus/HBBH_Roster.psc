@@ -656,8 +656,8 @@ Function OpenMenu()
 	HealAway()   ; 12-06
 	Bool going = true
 	While going
-		String[] items = new String[48]   ; 12-06: 8 rewards + 36 (SLOTS) + 2 (12-05: 40)
-		Int[] slotOf = new Int[48]
+		String[] items = new String[52]   ; 12-06: 8 rewards + 36 (SLOTS) + 2 (12-05: 40); 12-19 + 2 the uniform
+		Int[] slotOf = new Int[52]
 		Int n = 0
 		Int c = 0
 		While c < 8
@@ -691,6 +691,20 @@ Function OpenMenu()
 			items[n] = T("allRobeOn")
 		EndIf
 		n += 1
+		Int nRobe = n
+		; Laura too); cleared: the robe / own clothes as each is set
+		FormList uni = UniformList()
+		Bool hasUni = uni && uni.GetSize() > 0
+		If uni
+			If hasUni
+				items[n] = T("uniformAgain")
+				n += 1
+				items[n] = T("uniformClear")
+			Else
+				items[n] = T("uniformSet")
+			EndIf
+			n += 1
+		EndIf
 		Int r = PickList(items, n)
 		If r < 0
 			going = false
@@ -700,11 +714,54 @@ Function OpenMenu()
 			MemberMenu(slotOf[r])
 		ElseIf r == nMembers
 			BoardMenu()
-		Else
+		ElseIf r < nRobe
 			SetAllRobe(!allRobe)
+		ElseIf r == nRobe
+			SetUniform()
+		Else
+			ClearUniform()
 		EndIf
 	EndWhile
 	menuOpen = false
+EndFunction
+
+FormList Function UniformList()
+	Return Game.GetFormFromFile(0xA61, "HiddenBlade.esp") as FormList
+EndFunction
+
+; every playable armour the player wears (slots 30-61), once each
+Function SetUniform()
+	FormList uni = UniformList()
+	If !uni
+		Return
+	EndIf
+	Actor pc = Game.GetPlayer()
+	uni.Revert()
+	Int got = 0
+	Int b = 0
+	While b < 32
+		Armor p = pc.GetWornForm(Math.LeftShift(1, b)) as Armor
+		If p && p.IsPlayable() && uni.Find(p) < 0
+			uni.AddForm(p)
+			got += 1
+		EndIf
+		b += 1
+	EndWhile
+	If got > 0
+		Debug.Notification(T("uniformDone"))
+	Else
+		Debug.Notification(T("uniformNone"))
+	EndIf
+	Debug.Trace("HBBH: the Brotherhood's uniform set - " + got + " piece(s)")
+EndFunction
+
+Function ClearUniform()
+	FormList uni = UniformList()
+	If uni
+		uni.Revert()
+	EndIf
+	Debug.Notification(T("uniformCleared"))
+	Debug.Trace("HBBH: the Brotherhood's uniform cleared")
 EndFunction
 
 Function SetAllRobe(Bool on)

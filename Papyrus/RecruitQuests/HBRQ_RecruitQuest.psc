@@ -166,6 +166,7 @@ Float[] hitKnifeT
 Float[] pendT      ; a kill event that would meet the optional condition: counts once that one is dead (QA 1206)
 Float[] deathT
 Float[] frenzyT    ; 12-07: when each alias was last seen frenzied (BonusKind 13)
+Float[] quietT     ; 12-19: when a hidden-blade assassination (HB_PlayerKill "assassinate") started on each alias - its death alarms nobody
 Bool[] dead
 Bool[] needSnap
 ObjectReference[] props
@@ -462,6 +463,7 @@ Function Begin()
 	pendT = new Float[24]
 	deathT = new Float[24]
 	frenzyT = new Float[24]
+	quietT = new Float[24]
 	dead = new Bool[24]
 	needSnap = new Bool[24]
 	If QNo == 8
@@ -1371,7 +1373,7 @@ Function TargetCombat(Int i, Int aeCombatState, Actor akTarget)
 	If i == 1
 		spotted = True
 	EndIf
-	If i == Runner || QNo == 12
+	If (i == Runner || QNo == 12) && aeCombatState == 1   ; 12-19: searching is no alarm
 		Alarm()
 	EndIf
 	If QNo == 11
@@ -1630,16 +1632,21 @@ Function KeepThralls()
 EndFunction
 
 Function ExtraHit(Int i, ObjectReference akAggressor)
-	If akAggressor == Game.GetPlayer() && IsGuard[i]
+	If akAggressor == Game.GetPlayer() && IsGuard[i] && !QuietKill(i)
 		Alarm()
 	EndIf
+EndFunction
+
+; (real time: the death may reach Papyrus 10+ s late) - nobody saw it, its hit and its death alarm nobody
+Bool Function QuietKill(Int i)
+	Return i >= 0 && i < quietT.Length && quietT[i] > 0.0 && Now() - quietT[i] >= 0.0 && Now() - quietT[i] <= 30.0
 EndFunction
 
 Function ExtraCombat(Int i, Int aeCombatState, Actor akTarget)
 	If aeCombatState == 0 || !begun || !VsPlayer(akTarget)
 		Return
 	EndIf
-	If IsGuard[i]
+	If IsGuard[i] && aeCombatState == 1   ; 12-19: searching (2, e.g. by a body) is no alarm - fighting the player is
 		Alarm()
 	EndIf
 	If QNo == 11 && i >= 4 && i <= 6
@@ -1670,8 +1677,10 @@ Function ExtraDied(Int i, Actor akKiller)
 			EndIf
 		EndIf
 	EndIf
-	If IsGuard[i] || QNo == 9
+	If (IsGuard[i] || QNo == 9) && !(QuietKill(i) && (akKiller == Game.GetPlayer() || !akKiller))
 		Alarm()
+	ElseIf IsGuard[i] || QNo == 9
+		Debug.Trace("HBRQ: R" + QNo + " " + i + " killed unseen - no alarm")
 	EndIf
 	If QNo == 12
 		HallCheck()
@@ -1691,6 +1700,9 @@ EndFunction
 ; ---------------------------------------------------------------- HiddenBlade.dll's kill events (via the control quest)
 Function Killed(String kind, Int n, Actor victim)
 	Int i = IndexOf(victim)
+	If i >= 1 && kind == "assassinate" && quietT.Length > i
+		quietT[i] = Now()   ; 12-19: unseen (HiddenBlade.dll hides the player for the kill) - its death raises nobody
+	EndIf
 	If i < 1 || i > NKill
 		Return
 	EndIf
@@ -1940,6 +1952,15 @@ Function Loaded()
 		deathT[k] = -100.0   ; a kill before the load is never "within 2 s" of one after it
 		k += 1
 	EndWhile
+	If quietT.Length == 0
+		quietT = new Float[24]   ; 12-19: a save from before quietT
+	Else
+		k = 0
+		While k < quietT.Length
+			quietT[k] = 0.0   ; real time starts over with the game
+			k += 1
+		EndWhile
+	EndIf
 	If frenzyT.Length == 0
 		frenzyT = new Float[24]   ; 12-07: a save from before frenzyT (Frenzied() still sees a live effect)
 	EndIf

@@ -33,12 +33,16 @@ namespace Keep
 	{
 		float x0, y0, x1, y1;   // 0..1 of the screen, origin top left
 		int   kind;             // 1 gold, 2 red, 3 blue
+		float ax = 0.f, ay = 0.f, az = 0.f;   // the person's feet, world units
+		float height = 0.f;
+		bool  whole = false;    // partly behind the camera: the rectangle is the whole screen (by depth only)
 	};
 
 	struct Config
 	{
 		bool          enable = true;
 		bool          debug = false;       // matched pixels in flat magenta
+		bool          depth = true;        // 1.0.7: find the people by the depth buffer (hue only when there is none)
 		float         hueTolerance = 10.f; // degrees either side of the colour's hue
 		float         minSaturation = 0.6f;
 		float         minBrightness = 0.08f;

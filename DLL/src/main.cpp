@@ -2097,6 +2097,7 @@ namespace
 		g_killSneak = pc->IsSneaking();
 	}
 	double            g_sneakAgainAt = -1.;    // main thread: sneaking again from then
+	double            g_sneakAirUntil = -1.;   // 12-19 main thread: still in the air after the kill - wait for the landing until then
 	// 11-19 (a player's 1.1.1 log: every sneak kill with the weapons sheathed ended standing, and the enemies near came at the player): the
 	// kill's end sent IdleForceDefaultState to the player's graph - it stands then, but iIsInSneak is a graph variable the jump to the default
 	// state does not touch: it still read 1, so "still sneaking" sent no SneakStart. Set wherever the end resets the graph, read once after it
@@ -8295,10 +8296,16 @@ namespace
 		// the kill is over (or was given up). Not in the moment between the press setting g_killSneak (input thread) and g_killActive
 		if (g_killSneak && g_now - g_killSneakAt.load() > 0.3 && g_killSneak.exchange(false)) {
 			g_sneakAgainAt = g_now + 0.05;
+			g_sneakAirUntil = g_now + 3.0;
 			g_sneakKeptLogged = false;
 		}
 		if (g_sneakAgainAt < 0. || g_now < g_sneakAgainAt)
 			return;
+		// (the kill's hide stays on while g_sneakAgainAt is pending), at most 3 s
+		if (pc->IsInMidair() && !pc->IsDead() && !pc->IsOnMount() && !as->IsSwimming() && g_now < g_sneakAirUntil) {
+			g_sneakAgainAt = g_now + 0.05;
+			return;
+		}
 		g_sneakAgainAt = -1.;
 		if (pc->IsDead() || pc->IsOnMount() || pc->IsInMidair() || as->IsSwimming()) {
 			SKSE::log::info("sneak: not sneaking again after the kill (dead / mounted / in the air / swimming)");

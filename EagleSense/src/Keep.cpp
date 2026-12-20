@@ -142,11 +142,19 @@ cbuffer C : register(b0)
     float4 Offset;  // xyz the grade's constant term, w vignette strength
     float4 Wash;    // rgb, w vignette inner
     float4 Key;     // hue (degrees), tolerance, least saturation, least brightness
-    float4 Misc;    // vignette outer, debug, gamut slack, unused
-    float4 Size;    // target width, height
+    float4 Misc;    // vignette outer, debug, gamut slack, 1 = by depth
+    float4 Size;    // target width, height, depth width, height
     float4 Paint;   // rgb the eagle colour (its brightest channel 1), w brightness gain
+    float4 Un0;     // rows: screen (x, y, depth, 1) -> the world, from the camera
+    float4 Un1;
+    float4 Un2;
+    float4 Un3;
+    float4 Port;    // the camera's port: centre x, y, half width, half height
+    float4 Body;    // xyz the person's feet from the camera, w radius
+    float4 Span;    // lowest, highest above the feet; depth scale, bias
 };
 Texture2D Frame : register(t0);
+Texture2D<float> Depth : register(t1);
 
 float4 VSMain(uint id : SV_VertexID) : SV_Position
 {
@@ -165,6 +173,23 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
     float  radius = length(offset * float2(1.0, 0.82)) * 1.4142;
     float  amount = saturate((radius - Wash.w) / max(Misc.x - Wash.w, 0.0001));
     float  m = amount * amount * Offset.w;
+    float3 result;
+    if (Misc.w > 0.5) {
+        // 1.0.7: the pixel back into the world; kept when that point is inside the person
+        float  z = Depth.Load(int3(int2(uv * Size.zw), 0));
+        float4 ndc = float4((uv.x - Port.x) / Port.z, ((1.0 - uv.y) - Port.y) / Port.w, z * Span.z + Span.w, 1.0);
+        float4 p = float4(dot(Un0, ndc), dot(Un1, ndc), dot(Un2, ndc), dot(Un3, ndc));
+        if (abs(p.w) < 1.0e-12)
+            discard;
+        float3 q = p.xyz / p.w - Body.xyz;
+        if (dot(q.xy, q.xy) > Body.w * Body.w || q.z < Span.x || q.z > Span.y)
+            discard;
+        float luma = dot(seen, float3(0.2126, 0.7152, 0.0722));
+        result = Misc.y > 0.5 ? float3(1.0, 0.0, 1.0) : Paint.rgb * (0.45 + 0.75 * saturate(luma * Paint.w));
+        result = lerp(result, Wash.rgb, m);
+        return float4(result, 1.0);
+    }
+
     float3 graded = (seen - Wash.rgb * m) / max(1.0 - m, 0.001);
 
     // the grade, backwards
@@ -193,7 +218,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
         discard;
 
     // painted with the eagle colour itself, as bright as the pixel: whatever else greyed it is not worked back
-    float3 result = Misc.y > 0.5 ? float3(1.0, 0.0, 1.0) : Paint.rgb * saturate(mx * Paint.w);
+    result = Misc.y > 0.5 ? float3(1.0, 0.0, 1.0) : Paint.rgb * saturate(mx * Paint.w);
     result = lerp(result, Wash.rgb, m);
     return float4(result, 1.0);
 }
@@ -209,6 +234,10 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			float misc[4];
 			float size[4];
 			float paint[4];
+			float un[4][4];
+			float port[4];
+			float body[4];
+			float span[4];
 		};
 		static_assert(sizeof(Constants) % 16 == 0);
 
@@ -223,7 +252,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		UINT                     g_copyW = 0, g_copyH = 0;
 		DXGI_FORMAT              g_copyFormat = DXGI_FORMAT_UNKNOWN;
 		bool                     g_failed = false;   // something that cannot come right: off for the session
-		bool                     g_saidRan = false, g_saidSkip = false;
+		bool                     g_saidRan = false, g_saidSkip = false, g_saidMode = false;
 
 		void Fail(const std::string& a_why)
 		{
@@ -401,7 +430,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			UINT                     sampleMask = 0;
 			ID3D11DepthStencilState* depth = nullptr;
 			UINT                     stencilRef = 0;
-			ID3D11ShaderResourceView* srv = nullptr;
+			ID3D11ShaderResourceView* srv[2] = {};
 			ID3D11PixelShader*       ps = nullptr;
 			ID3D11VertexShader*      vs = nullptr;
 			ID3D11GeometryShader*    gs = nullptr;
@@ -421,7 +450,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				c->RSGetState(&raster);
 				c->OMGetBlendState(&blend, blendFactor, &sampleMask);
 				c->OMGetDepthStencilState(&depth, &stencilRef);
-				c->PSGetShaderResources(0, 1, &srv);
+				c->PSGetShaderResources(0, 2, srv);
 				c->PSGetShader(&ps, psInst, &psInstN);
 				c->VSGetShader(&vs, vsInst, &vsInstN);
 				c->GSGetShader(&gs, gsInst, &gsInstN);
@@ -437,7 +466,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				c->RSSetState(raster);
 				c->OMSetBlendState(blend, blendFactor, sampleMask);
 				c->OMSetDepthStencilState(depth, stencilRef);
-				c->PSSetShaderResources(0, 1, &srv);
+				c->PSSetShaderResources(0, 2, srv);
 				c->PSSetShader(ps, psInst, psInstN);
 				c->VSSetShader(vs, vsInst, vsInstN);
 				c->GSSetShader(gs, gsInst, gsInstN);
@@ -445,7 +474,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				c->VSSetConstantBuffers(0, 1, &vsCB);
 				c->IASetPrimitiveTopology(topology);
 				c->IASetInputLayout(layout);
-				Release(rtv); Release(dsv); Release(raster); Release(blend); Release(depth); Release(srv); Release(ps); Release(vs); Release(gs);
+				Release(rtv); Release(dsv); Release(raster); Release(blend); Release(depth); Release(srv[0]); Release(srv[1]); Release(ps); Release(vs); Release(gs);
 				Release(psCB); Release(vsCB); Release(layout);
 				for (UINT i = 0; i < psInstN; ++i) Release(psInst[i]);
 				for (UINT i = 0; i < vsInstN; ++i) Release(vsInst[i]);
@@ -543,6 +572,88 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 
 		bool g_saidTarget = false;
 
+		// ---- 1.0.7: the camera, for a pixel back into the world --------------------------------------------------------
+		constexpr float kRadius = 34.f;   // the person's cylinder: radius, from 4 above the feet to 12 above the head
+		constexpr float kFloor = 4.f;
+		constexpr float kHead = 12.f;
+		struct View
+		{
+			double inv[4][4] = {};   // (x, y, depth, 1) on the screen -> the world, from the camera
+			double cam[3] = {};
+			float  port[4] = {};     // centre x, y, half width, half height
+			bool   ok = false;
+		};
+
+		View ViewNow()
+		{
+			View  v;
+			auto* camera = RE::Main::WorldRootCamera();
+			if (!camera)
+				return v;
+			const auto& m = camera->GetRuntimeData().worldToCam;
+			const auto& port = camera->GetRuntimeData2().port;
+			const auto  t = camera->world.translate;
+			v.cam[0] = t.x; v.cam[1] = t.y; v.cam[2] = t.z;
+			double a[4][8] = {};   // the projection from the camera's place, and beside it what becomes its inverse
+			for (int r = 0; r < 4; ++r) {
+				for (int c = 0; c < 3; ++c)
+					a[r][c] = m[r][c];
+				a[r][3] = m[r][3] + m[r][0] * v.cam[0] + m[r][1] * v.cam[1] + m[r][2] * v.cam[2];
+				a[r][4 + r] = 1.0;
+			}
+			for (int c = 0; c < 4; ++c) {
+				int piv = c;
+				for (int r = c + 1; r < 4; ++r)
+					if (std::abs(a[r][c]) > std::abs(a[piv][c]))
+						piv = r;
+				if (std::abs(a[piv][c]) < 1.0e-12)
+					return v;
+				if (piv != c)
+					for (int k = 0; k < 8; ++k)
+						std::swap(a[c][k], a[piv][k]);
+				const double d = a[c][c];
+				for (int k = 0; k < 8; ++k)
+					a[c][k] /= d;
+				for (int r = 0; r < 4; ++r) {
+					if (r == c)
+						continue;
+					const double f = a[r][c];
+					for (int k = 0; k < 8; ++k)
+						a[r][k] -= f * a[c][k];
+				}
+			}
+			for (int r = 0; r < 4; ++r)
+				for (int c = 0; c < 4; ++c)
+					v.inv[r][c] = a[r][4 + c];
+			float lrtb[4];   // left, right, top, bottom (protected in CommonLib's NiRect)
+			static_assert(sizeof(port) == sizeof(lrtb));
+			std::memcpy(lrtb, &port, sizeof(lrtb));
+			v.port[0] = (lrtb[0] + lrtb[1]) * 0.5f;
+			v.port[1] = (lrtb[2] + lrtb[3]) * 0.5f;
+			v.port[2] = (lrtb[1] - lrtb[0]) * 0.5f;
+			v.port[3] = (lrtb[2] - lrtb[3]) * 0.5f;
+			v.ok = std::abs(v.port[2]) > 1.0e-6f && std::abs(v.port[3]) > 1.0e-6f;
+			return v;
+		}
+
+		// how the depth buffer's value becomes the projection's z: z, 2z - 1 or 1 - z. The first sweeps' samples pick it
+		int         g_zMap = 0;
+		const float kZMap[3][2] = { { 1.f, 0.f }, { 2.f, -1.f }, { -1.f, 1.f } };
+
+		bool Inside(const View& a_v, const Rect& a_r, float a_u, float a_vv, float a_z, int a_map)
+		{
+			const double ndc[4] = { (a_u - a_v.port[0]) / a_v.port[2], ((1.0 - a_vv) - a_v.port[1]) / a_v.port[3], a_z * kZMap[a_map][0] + kZMap[a_map][1], 1.0 };
+			double       p[4];
+			for (int i = 0; i < 4; ++i)
+				p[i] = a_v.inv[i][0] * ndc[0] + a_v.inv[i][1] * ndc[1] + a_v.inv[i][2] * ndc[2] + a_v.inv[i][3] * ndc[3];
+			if (std::abs(p[3]) < 1.0e-12)
+				return false;
+			const double x = p[0] / p[3] - (a_r.ax - a_v.cam[0]), y = p[1] / p[3] - (a_r.ay - a_v.cam[1]), z = p[2] / p[3] - (a_r.az - a_v.cam[2]);
+			return x * x + y * y <= kRadius * kRadius && z >= kFloor && z <= a_r.height + kHead;
+		}
+
+		ID3D11Texture2D* g_dstage = nullptr;
+
 		// ---- 1.0.6: what the pixels of a target look like, worked back as the shader does (the first sweeps, in the log) ----
 		ID3D11Texture2D* g_stage = nullptr;
 		int              g_samplesLeft = 3;
@@ -566,7 +677,8 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 		}
 
 		void Sample(ID3D11Device* a_device, ID3D11DeviceContext* a_context, const D3D11_TEXTURE2D_DESC& a_desc, DXGI_FORMAT a_view,
-			const Grade& a_grade, const float a_inv[3][3], const float a_off[3], const std::vector<Rect>& a_rects, const Config& a_cfg)
+			const Grade& a_grade, const float a_inv[3][3], const float a_off[3], const std::vector<Rect>& a_rects, const Config& a_cfg,
+			const View& a_vw, ID3D11Texture2D* a_depth)
 		{
 			if (g_samplesLeft <= 0 || Now() - g_lastSample < 3.0)
 				return;
@@ -594,6 +706,56 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				return;
 			const bool bgr = a_view != DXGI_FORMAT_R8G8B8A8_UNORM;
 			const Effective e = EffectiveOf(a_grade, a_cfg);
+
+			// 1.0.7: the depth buffer too, to see which way its values turn back into the world
+			int                      dfmt = 0;   // 1 24 bit + stencil, 2 32 bit float, 3 32 bit float + stencil
+			UINT                     dw = 0, dh = 0;
+			D3D11_MAPPED_SUBRESOURCE dmap{};
+			if (a_depth && a_vw.ok) {
+				D3D11_TEXTURE2D_DESC depthDesc{};
+				a_depth->GetDesc(&depthDesc);
+				dfmt = depthDesc.Format == DXGI_FORMAT_R24G8_TYPELESS || depthDesc.Format == DXGI_FORMAT_D24_UNORM_S8_UINT ? 1 :
+					   depthDesc.Format == DXGI_FORMAT_R32_TYPELESS || depthDesc.Format == DXGI_FORMAT_D32_FLOAT       ? 2 :
+					   depthDesc.Format == DXGI_FORMAT_R32G8X24_TYPELESS || depthDesc.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT ? 3 : 0;
+				if (!dfmt)
+					SKSE::log::info("keep: sample - depth format {} is not read here", static_cast<int>(depthDesc.Format));
+				D3D11_TEXTURE2D_DESC sdd{};
+				if (g_dstage)
+					g_dstage->GetDesc(&sdd);
+				if (dfmt && (!g_dstage || sdd.Width != depthDesc.Width || sdd.Height != depthDesc.Height || sdd.Format != depthDesc.Format)) {
+					Release(g_dstage);
+					sdd = depthDesc;
+					sdd.Usage = D3D11_USAGE_STAGING;
+					sdd.BindFlags = 0;
+					sdd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+					sdd.MiscFlags = 0;
+					if (FAILED(a_device->CreateTexture2D(&sdd, nullptr, &g_dstage)) || !g_dstage) {
+						SKSE::log::info("keep: sample - no staging copy of the depth");
+						dfmt = 0;
+					}
+				}
+				if (dfmt) {
+					a_context->CopyResource(g_dstage, a_depth);
+					if (FAILED(a_context->Map(g_dstage, 0, D3D11_MAP_READ, 0, &dmap)))
+						dfmt = 0;
+					dw = depthDesc.Width;
+					dh = depthDesc.Height;
+				}
+			}
+			const auto depthAt = [&](int x, int y) -> float {
+				const auto dx = static_cast<std::size_t>(static_cast<std::uint64_t>(x) * dw / a_desc.Width);
+				const auto dy = static_cast<std::size_t>(static_cast<std::uint64_t>(y) * dh / a_desc.Height);
+				const auto* p = static_cast<const std::uint8_t*>(dmap.pData) + dy * dmap.RowPitch + dx * (dfmt == 3 ? 8 : 4);
+				if (dfmt == 1) {
+					std::uint32_t raw;
+					std::memcpy(&raw, p, 4);
+					return static_cast<float>(raw & 0xFFFFFF) / 16777215.f;
+				}
+				float f;
+				std::memcpy(&f, p, 4);
+				return f;
+			};
+			int total[3] = {};
 			const char* names[4] = { "?", "gold", "red", "blue" };
 			for (const auto& r : a_rects) {
 				if (r.kind < 1 || r.kind > 3)
@@ -604,7 +766,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 					continue;
 				const int   step = (std::max)(1, static_cast<int>(std::sqrt(static_cast<double>(x1 - x0) * (y1 - y0) / 4000.0)));
 				const float key = HueOf(a_cfg.colour[r.kind]);
-				int n = 0, gamut = 0, dark = 0, grey = 0, oldPass = 0, newPass = 0, hist[12] = {};
+				int n = 0, gamut = 0, dark = 0, grey = 0, oldPass = 0, newPass = 0, hist[12] = {}, hits[3] = {};
 				double satSum = 0.0, seenSat = 0.0;
 				for (int y = y0; y < y1; y += step) {
 					const auto* row = static_cast<const std::uint8_t*>(map.pData) + static_cast<std::size_t>(y) * map.RowPitch;
@@ -612,6 +774,12 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 						const std::uint8_t* px = row + static_cast<std::size_t>(x) * 4;
 						float seen[3] = { px[bgr ? 2 : 0] / 255.f, px[1] / 255.f, px[bgr ? 0 : 2] / 255.f };
 						++n;
+						if (dfmt) {
+							const float z = depthAt(x, y);
+							for (int k = 0; k < 3; ++k)
+								if (Inside(a_vw, r, (x + 0.5f) / a_desc.Width, (y + 0.5f) / a_desc.Height, z, k))
+									++hits[k];
+						}
 						{
 							const float smx = (std::max)({ seen[0], seen[1], seen[2] }), smn = (std::min)({ seen[0], seen[1], seen[2] });
 							seenSat += smx > 0.f ? (smx - smn) / smx : 0.f;
@@ -653,8 +821,27 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 					"worked back {:.2f}; would keep - 1.0.5 rule {}, 1.0.6 rule {} (saturation >= {:.2f}, hue +-{:.0f}); hues (saturation >= 0.08) {}",
 					names[r.kind], key, x1 - x0, y1 - y0, n, gamut, dark, grey, n ? seenSat / n : 0.0, coloured > 0 ? satSum / coloured : 0.0,
 					oldPass, newPass, e.minSat, e.tol, hs);
+				if (dfmt) {
+					SKSE::log::info("keep: sample {} target{} - by depth, inside the person: {} (as z), {} (as 2z-1), {} (as 1-z) of {}", names[r.kind],
+						r.whole ? " (the whole screen: right at the camera)" : "", hits[0], hits[1], hits[2], n);
+					for (int k = 0; k < 3; ++k)
+						total[k] += hits[k];
+				}
 			}
 			a_context->Unmap(g_stage, 0);
+			if (dfmt) {
+				a_context->Unmap(g_dstage, 0);
+				int best = 0;
+				for (int k = 1; k < 3; ++k)
+					if (total[k] > total[best])
+						best = k;
+				if (best != g_zMap && total[best] >= 30 && total[best] > 3 * total[g_zMap]) {
+					SKSE::log::info("keep: the depth buffer reads as {} - taken from now on", best == 1 ? "2z-1" : "1-z");
+					g_zMap = best;
+				} else if (total[0] + total[1] + total[2] == 0) {
+					SKSE::log::info("keep: by depth nobody was found in this sample (the depth buffer may not be the scene's at this point)");
+				}
+			}
 		}
 
 		void __cdecl Execute(const void*, const void*)
@@ -764,7 +951,35 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			ID3D11ShaderResourceView* none = nullptr;
 			context->PSSetShaderResources(0, 1, &none);
 			context->CopyResource(g_copy, target);
-			Sample(device, context, desc, view, grade, inv, offset, g_drawRects, g_drawCfg);
+			// 1.0.7: the scene's depth, to find the people by
+			View                      vw = ViewNow();
+			ID3D11ShaderResourceView* depthSrv = nullptr;
+			ID3D11Texture2D*          depthTex = nullptr;
+			UINT                      dw = 0, dh = 0;
+			if (g_drawCfg.depth && vw.ok) {
+				auto& ds = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+				depthSrv = reinterpret_cast<ID3D11ShaderResourceView*>(ds.depthSRV);
+				depthTex = reinterpret_cast<ID3D11Texture2D*>(ds.texture);
+				if (depthSrv && depthTex) {
+					D3D11_TEXTURE2D_DESC depthDesc{};
+					depthTex->GetDesc(&depthDesc);
+					dw = depthDesc.Width;
+					dh = depthDesc.Height;
+					if (depthDesc.SampleDesc.Count != 1 || !dw || !dh)
+						depthSrv = nullptr;
+				} else {
+					depthSrv = nullptr;
+				}
+			}
+			const bool byDepth = depthSrv != nullptr;
+			if (!g_saidMode) {
+				g_saidMode = true;
+				if (byDepth)
+					SKSE::log::info("keep: the people are found by the depth buffer ({}x{})", dw, dh);
+				else
+					SKSE::log::info("keep: the people are found by hue ({})", g_drawCfg.depth ? "no depth buffer to read" : "bDepth=0");
+			}
+			Sample(device, context, desc, view, grade, inv, offset, g_drawRects, g_drawCfg, vw, byDepth ? depthTex : nullptr);
 
 			D3D11_VIEWPORT vp{ 0.f, 0.f, static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.f, 1.f };
 			const FLOAT    factor[4] = { 0.f, 0.f, 0.f, 0.f };
@@ -780,9 +995,25 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			context->PSSetShader(g_ps, nullptr, 0);
 			context->VSSetConstantBuffers(0, 1, &g_cb);
 			context->PSSetConstantBuffers(0, 1, &g_cb);
-			context->PSSetShaderResources(0, 1, &g_srv);
+			{
+				ID3D11ShaderResourceView* views[2] = { g_srv, depthSrv };
+				context->PSSetShaderResources(0, 2, views);
+			}
 
 			Constants k{};
+			k.misc[3] = byDepth ? 1.f : 0.f;
+			k.size[2] = static_cast<float>(dw);
+			k.size[3] = static_cast<float>(dh);
+			if (byDepth) {
+				for (int i = 0; i < 4; ++i)
+					for (int j = 0; j < 4; ++j)
+						k.un[i][j] = static_cast<float>(vw.inv[i][j]);
+				for (int i = 0; i < 4; ++i)
+					k.port[i] = vw.port[i];
+				k.span[0] = kFloor;
+				k.span[2] = kZMap[g_zMap][0];
+				k.span[3] = kZMap[g_zMap][1];
+			}
 			for (int i = 0; i < 3; ++i) {
 				k.inv0[i] = inv[0][i];
 				k.inv1[i] = inv[1][i];
@@ -802,8 +1033,15 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 			k.paint[3] = eff.gain;
 			int drawn = 0;
 			for (const auto& r : g_drawRects) {
-				if (r.kind < 1 || r.kind > 3 || r.x1 <= r.x0 || r.y1 <= r.y0)
+				if (r.kind < 1 || r.kind > 3 || r.x1 <= r.x0 || r.y1 <= r.y0 || (r.whole && !byDepth))
 					continue;
+				if (byDepth) {
+					k.body[0] = static_cast<float>(r.ax - vw.cam[0]);
+					k.body[1] = static_cast<float>(r.ay - vw.cam[1]);
+					k.body[2] = static_cast<float>(r.az - vw.cam[2]);
+					k.body[3] = kRadius;
+					k.span[1] = r.height + kHead;
+				}
 				k.rect[0] = r.x0; k.rect[1] = r.y0; k.rect[2] = r.x1; k.rect[3] = r.y1;
 				k.key[0] = HueOf(g_drawCfg.colour[r.kind]);
 				k.key[1] = eff.tol;
@@ -825,14 +1063,19 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 				++drawn;
 			}
 
-			context->PSSetShaderResources(0, 1, &none);
+			{
+				ID3D11ShaderResourceView* nones[2] = {};
+				context->PSSetShaderResources(0, 2, nones);
+			}
 			rtv->Release();
 			done();
 
 			if (drawn && !g_saidRan) {
 				g_saidRan = true;
-				SKSE::log::info("keep: first pass ran, {} target(s), grade strength {:.2f}, {}x{}; keeping saturation >= {:.2f}, hue +-{:.0f}, "
-					"painted with the eagle colour x{:.2f}", drawn, grade.strength, desc.Width, desc.Height, eff.minSat, eff.tol, eff.gain);
+				SKSE::log::info("keep: first pass ran, {} target(s), grade strength {:.2f}, {}x{}, {}; painted with the eagle colour x{:.2f}", drawn,
+					grade.strength, desc.Width, desc.Height,
+					byDepth ? fmt::format("by depth (radius {:.0f})", kRadius) : fmt::format("by hue: saturation >= {:.2f}, hue +-{:.0f}", eff.minSat, eff.tol),
+					eff.gain);
 			}
 		}
 

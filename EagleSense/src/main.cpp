@@ -244,6 +244,7 @@ namespace
 		IniInt(p, L"General", L"iUnlock", g_cfg.unlock);
 		IniBool(p, L"Keep", L"bEnable", g_cfg.keep.enable);
 		IniBool(p, L"Keep", L"bDebug", g_cfg.keep.debug);
+		IniBool(p, L"Keep", L"bDepth", g_cfg.keep.depth);
 		IniFloat(p, L"Keep", L"fHueTolerance", g_cfg.keep.hueTolerance, 1.f, 90.f);
 		IniFloat(p, L"Keep", L"fMinSaturation", g_cfg.keep.minSaturation, 0.f, 1.f);
 		IniFloat(p, L"Keep", L"fMinBrightness", g_cfg.keep.minBrightness, 0.f, 1.f);
@@ -762,7 +763,12 @@ namespace
 					if (!whole) {   // partly behind the camera: right on top of us. The whole screen is its rectangle
 						r.x0 = r.y0 = 0.f;
 						r.x1 = r.y1 = 1.f;
+						r.whole = true;   // by depth only: by hue the sky behind would take the colour
 					}
+					r.ax = at.x;
+					r.ay = at.y;
+					r.az = at.z;
+					r.height = tall - 14.f;
 					r.x0 = std::clamp(r.x0, 0.f, 1.f); r.x1 = std::clamp(r.x1, 0.f, 1.f);
 					r.y0 = std::clamp(r.y0, 0.f, 1.f); r.y1 = std::clamp(r.y1, 0.f, 1.f);
 					if (r.x1 > r.x0 && r.y1 > r.y0 && rects.size() < 48)
@@ -917,11 +923,11 @@ namespace
 				g_cfg.pulseMode == 1 || (g_cfg.pulseMode == 2 && !SenseThere()) ? "on" : "off", g_cfg.key, g_cfg.gamepad,
 				g_cfg.doubleTap ? "double tap" : "single press");
 			SKSE::log::info("enable {}, blade needed {}, take over {}, radius {:.0f}, duration {:.1f}, gold {:06X}, red {:06X}, blue {:06X}, "
-							"additive {}, fill style {}, fill alpha {:.2f}, fill brightness {:.2f}, unlock {} ({}), keep {} (hue +-{:.0f}, saturation >= {:.2f}, debug {})",
+							"additive {}, fill style {}, fill alpha {:.2f}, fill brightness {:.2f}, unlock {} ({}), keep {} (depth {}, hue +-{:.0f}, saturation >= {:.2f}, debug {})",
 				g_cfg.enable, g_cfg.requireBlade, g_cfg.takeOver, g_cfg.radius, g_cfg.duration, g_cfg.gold, g_cfg.red, g_cfg.blue, g_cfg.additive,
 				g_cfg.fillStyle, g_cfg.fillAlpha, g_cfg.fillBrightness, g_cfg.unlock,
 				!g_unlock ? "no recruit plugin: open" : g_unlock->value >= 12.5f ? "open" : "locked until the twelfth contract", g_cfg.keep.enable,
-				g_cfg.keep.hueTolerance, g_cfg.keep.minSaturation, g_cfg.keep.debug);
+				g_cfg.keep.depth, g_cfg.keep.hueTolerance, g_cfg.keep.minSaturation, g_cfg.keep.debug);
 			break;
 		case SKSE::MessagingInterface::kPostLoadGame:
 		case SKSE::MessagingInterface::kNewGame:
