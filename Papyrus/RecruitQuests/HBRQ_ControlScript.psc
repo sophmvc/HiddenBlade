@@ -59,6 +59,9 @@ Bool Function LauraFree(Actor l)
 	If fol && l.IsInFaction(fol) && l.GetFactionRank(fol) >= 0
 		Return False
 	EndIf
+	If LivesElsewhere(l)
+		Return False   ; 12-19: she lives somewhere else now - the camp is not hers (no visitors either)
+	EndIf
 	Faction temp = Game.GetFormFromFile(0xA57, "HiddenBlade.esp") as Faction   ; HB_BhTempFaction (read only)
 	If temp && l.GetFactionRank(temp) > 0
 		Return False
@@ -752,7 +755,14 @@ Bool Function CampFree(Actor a)
 	If AlReporter().GetReference() == a
 		Return False
 	EndIf
-	Return !ros.HasBit(a, ros.ST_AWAY)
+	Return !ros.HasBit(a, ros.ST_AWAY) && !ros.HasBit(a, 64)   ; 12-19: 64 = lives elsewhere (see LivesElsewhere)
+EndFunction
+
+; moved them and keeps them there: no camp visits, Laura not kept at the camp. The roster's bits 1-32 are its own and the DLL reads
+; bits 1-16 only; whoever sets 64 (HBBH_Roster.SetBit) clears it again. Anyone, a member or not (Laura)
+Bool Function LivesElsewhere(Actor a)
+	Faction st = Game.GetFormFromFile(0xA55, "HiddenBlade.esp") as Faction
+	Return a && st && a.IsInFaction(st) && Math.LogicalAnd(a.GetFactionRank(st), 64) != 0
 EndFunction
 
 ; every 5 s while somebody visits: one who was called (whistle, taken along) is the roster's again
@@ -769,9 +779,7 @@ Bool Function CampWatch()
 				CampDrop(i, False)   ; called, sent out, taken along, the one who brings the news: the roster's (or the story's) again
 			Else
 				any = True
-				If !HiddenBladeBH.CampDressed(a)
-					HiddenBladeBH.CampDress(a, True)
-				EndIf
+				HiddenBladeBH.CampDress(a, True)
 				If !visSnap[i] && a.Is3DLoaded()
 					visSnap[i] = True   ; the first time anybody sees him: onto the ground (he was put there in an unloaded cell)
 					PO3_SKSEFunctions.MoveToNearestNavmeshLocation(a)
@@ -802,7 +810,7 @@ Function CampClear()
 EndFunction
 
 Function CampLaura(Actor l)
-	If !l || l.IsDead() || l.IsDisabled() || l.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(l)
+	If !l || l.IsDead() || l.IsDisabled() || l.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(l) || LivesElsewhere(l)
 		Return
 	EndIf
 	FormList uni = Game.GetFormFromFile(0xA61, "HiddenBlade.esp") as FormList

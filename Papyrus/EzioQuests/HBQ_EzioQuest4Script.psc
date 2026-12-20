@@ -1431,9 +1431,15 @@ Bool Function AfterTick()
 	Bool following = l.IsInFaction(V(0x05C84E) as Faction) || l.IsPlayerTeammate()
 	Faction temp = HBF(0x000A57) as Faction
 	Bool busy = (temp && l.GetFactionRank(temp) > 0) || HiddenBladeBH.IsSummoned(l) || !l.IsEnabled() || l.IsDead()
+	; her there; the roster's bits are 1-32, the DLL reads 1-16): hands off, and nothing of ours holds her
+	Faction stf = HBF(0x000A55) as Faction
+	Bool elsewhere = stf && l.IsInFaction(stf) && Math.LogicalAnd(l.GetFactionRank(stf), 64) != 0
 	String why
-	If following
+	If following || elsewhere
 		why = "following"
+		If elsewhere
+			why = "lives elsewhere"
+		EndIf
 		RA(AL_LAURA_HOME).Clear()
 		RA(AL_LAURA_CAMP).Clear()
 	ElseIf busy

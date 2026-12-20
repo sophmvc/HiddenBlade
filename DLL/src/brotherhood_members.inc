@@ -29,7 +29,7 @@
 
 		enum StateBit : int { kStExcluded = 1, kStAway = 2, kStRobe = 4, kStResting = 8, kStPersuaded = 16 };
 		// 11-19 QA: rank = bits | (the buff's level << 3) - a level-up during the call must not undo more than was given
-		enum TempBit : int { kTmpEssential = 1, kTmpBuff = 2, kTmpRobe = 4 };
+		enum TempBit : int { kTmpEssential = 1, kTmpBuff = 2, kTmpRobe = 4, kTmpCamp = 0 };   // 12-19 QA: kTmpCamp = dressed at the camp (rank 0: the scripts read "> 0" as called)
 		enum Role : int { kRoleNone = 0, kRoleAssassin = 1, kRoleWarrior = 2, kRoleMage = 3, kRoleNoFighter = 4, kRoleEvil = 9, kRoleSerana = 21 };
 
 		int Rank(RE::Actor* a, RE::TESFaction* f)
@@ -306,29 +306,63 @@
 				n += data.first;
 			return n;
 		}
-		// how many of a uniform piece are the actor's own: its base's inventory and outfit (all a save from the middle of a call or
-		// of a camp visit can tell - what it was given since is not known)
-		int OwnCount(RE::Actor* a, RE::TESObjectARMO* p)
+		// 12-19 QA: a uniform piece we lend carries an ownership mark (our temp faction) on its worn entry - taken back by the mark,
+		// whatever the uniform is by then (changed, cleared) and after a load (the save keeps the mark). Main thread, after the equip
+		void MarkLent(RE::Actor* a, RE::TESBoundObject* p)
 		{
-			auto* npc = a->GetActorBase();
-			if (!npc)
+			auto* inv = a->GetInventoryChanges();
+			if (inv && inv->entryList && g_tempFaction)
+				for (auto* e : *inv->entryList)
+					if (e && e->object == p && e->extraLists)
+						for (auto* x : *e->extraLists)
+							if (x && (x->HasType(RE::ExtraDataType::kWorn) || x->HasType(RE::ExtraDataType::kWornLeft)) && !x->GetOwner()) {
+								x->SetOwner(g_tempFaction);
+								return;
+							}
+			SKSE::log::warn("brotherhood: {:08X} - the lent {:08X} is not worn yet, not marked: it stays with it", a->GetFormID(), p->GetFormID());
+		}
+		// every marked piece out of the inventory, but the ones of a_keep
+		int TakeMarked(RE::Actor* a, const std::vector<RE::TESObjectARMO*>* a_keep = nullptr)
+		{
+			auto* inv = a->GetInventoryChanges();
+			if (!inv || !inv->entryList || !g_tempFaction)
 				return 0;
-			int n = std::max(0, static_cast<int>(static_cast<RE::TESContainer*>(npc)->GetObjectCount(p)));
-			if (auto* o = npc->defaultOutfit)
-				for (auto* f : o->outfitItems)
-					if (f == p)
-						n += 1;
+			std::vector<std::pair<RE::TESBoundObject*, RE::ExtraDataList*>> hits;
+			for (auto* e : *inv->entryList) {
+				if (!e || !e->object || !e->extraLists)
+					continue;
+				if (a_keep && std::any_of(a_keep->begin(), a_keep->end(), [e](RE::TESObjectARMO* k) { return k == e->object; }))
+					continue;
+				for (auto* x : *e->extraLists)
+					if (x && x->GetOwner() == g_tempFaction)
+						hits.emplace_back(e->object, x);
+			}
+			int n = 0;
+			for (auto& [o, x] : hits) {
+				const int c = std::max(1, x->GetCount());
+				a->RemoveItem(o, c, RE::ITEM_REMOVE_REASON::kRemove, x, nullptr);
+				n += c;
+			}
 			return n;
 		}
-		int TakeUniformExtra(RE::Actor* a)
+		int TakeCopies(RE::Actor* a, std::initializer_list<RE::TESBoundObject*> a_items)
 		{
 			int n = 0;
-			for (auto* p : UniformPieces())
-				if (const int extra = CountOf(a, p) - OwnCount(a, p); extra > 0) {
-					a->RemoveItem(p, extra, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
-					n += extra;
-				}
+			for (auto* item : a_items)
+				if (item)
+					if (const int c = CountOf(a, item); c > 0) {
+						a->RemoveItem(item, c, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+						n += c;
+					}
 			return n;
+		}
+		bool WornWhole(RE::Actor* a, RE::TESObjectARMO* p)
+		{
+			const auto m = p->GetSlotMask().underlying();
+			for (std::uint32_t bit = 0; bit < 32; ++bit)
+				if ((m & (1u << bit)) && a->GetWornArmor(static_cast<RE::BGSBipedObjectForm::BipedObjectSlot>(1u << bit)) != p)
+					return false;
+			return m != 0;
 		}
 		bool WearsOurBracer(RE::Actor* a)
 		{
@@ -361,7 +395,7 @@
 		{
 			if (r.dressed || !g_tempFaction)
 				return;
-			if (Rank(a, g_tempFaction) == kTmpRobe)
+			if (Rank(a, g_tempFaction) == kTmpCamp)
 				CampUndressNow(a);   // 12-19: called from the camp - the camp's clothes off first
 			r.dressed = true;
 			int tmp = 0;
@@ -389,9 +423,10 @@
 				if (!uni.empty()) {
 					auto* em = RE::ActorEquipManager::GetSingleton();
 					for (auto* p : uni)
-						if (CountOf(a, p) < 1)
-							Lend(r, a, p);   // taken back when it goes (one each)
-						else
+						if (CountOf(a, p) < 1) {
+							Lend(r, a, p);   // taken back when it goes (by its mark)
+							MarkLent(a, p);
+						} else
 							em->EquipObject(a, p, nullptr, 1, nullptr, false, true, false, true);   // its own: only put on
 				} else {
 					Lend(r, a, g_lendRobe);
@@ -459,7 +494,7 @@
 			auto* em = RE::ActorEquipManager::GetSingleton();
 			for (auto& [obj, data] : a->GetInventory([](RE::TESBoundObject& o) { return o.Is(RE::FormType::Armor); })) {
 				auto* arm = obj ? obj->As<RE::TESObjectARMO>() : nullptr;
-				if (!arm || data.first <= 0 || (data.second && data.second->IsWorn()) || IsLendCopy(arm) || !arm->GetPlayable())
+				if (!arm || data.first <= 0 || (data.second && data.second->IsWorn()) || IsLendCopy(arm))
 					continue;
 				const auto s = arm->GetSlotMask().underlying();
 				if ((s & empty) && !(s & ~empty & mask)) {
@@ -476,11 +511,7 @@
 				return;
 			r.dressed = false;
 			int taken = TakeLent(a);
-			for (auto* it : r.lent)   // 12-19: the uniform's pieces lent (one each - its own of the same stay)
-				if (it && !IsLendCopy(it) && CountOf(a, it) > 0) {
-					a->RemoveItem(it, 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
-					++taken;
-				}
+			taken += TakeMarked(a);   // 12-19: the uniform's pieces lent (by their mark - its own of the same stay)
 			auto* em = RE::ActorEquipManager::GetSingleton();
 			for (auto* w : r.wornBefore)
 				if (!a->GetInventory([w](RE::TESBoundObject& o) { return &o == w; }).empty())
@@ -503,11 +534,9 @@
 		void MemberCleanSaved(RE::Actor* a)
 		{
 			const int tmp = Rank(a, g_tempFaction);
-			if (tmp == kTmpRobe)
-				return;   // 12-19: dressed at the camp (rank 4 exactly - a call's rank always has its level, >= 8): the camp's own
-			int taken = TakeLent(a);
-			if (tmp > 0 && (tmp & kTmpRobe))
-				taken += TakeUniformExtra(a);
+			if (tmp == kTmpCamp)
+				return;   // 12-19: dressed at the camp (rank 0 - a call's rank always has its level, >= 8): the camp's own
+			int taken = TakeLent(a) + TakeMarked(a);
 			if (tmp < 0 && !taken)
 				return;
 			if (tmp > 0 && (tmp & kTmpBuff))
@@ -526,37 +555,51 @@
 		}
 
 		// ---- 12-19 the camp (HBRQ_ControlScript): a visitor wears the robe (the uniform when one is set), Laura the uniform only.
-		// Marked by temp faction rank 4 (kTmpRobe alone; a call's rank carries its level): a call takes over (MemberDress undoes it
+		// Marked by temp faction rank 0 (kTmpCamp; a call's rank carries its level, >= 8 - and the scripts read "> 0" as called): a call takes over (MemberDress undoes it
 		// first), a load leaves it on (MemberCleanSaved), CampUndress undoes it - and nothing of a called one's
 		bool CampDressNow(RE::Actor* a, bool robe)
 		{
 			if (!a || a->IsDead() || !g_tempFaction)
 				return false;
 			const int tmp = Rank(a, g_tempFaction);
-			if (tmp >= 0 && tmp != kTmpRobe)
+			if (tmp >= 0 && tmp != kTmpCamp)
 				return false;   // called: the call dresses it
 			const auto uni = UniformPieces();
-			if (uni.empty() && (!robe || !g_lendRobe || !g_lendHood))
+			if (uni.empty() && (!robe || !g_lendRobe || !g_lendHood)) {
+				if (tmp == kTmpCamp)
+					CampUndressNow(a);   // 12-19 QA: the uniform cleared, no robe wanted (Laura): her own clothes again
 				return false;
+			}
+			// 12-19 QA: what is on from before and not wanted now (the uniform changed or cleared; the robe while a uniform is set) first
+			int stale = TakeMarked(a, &uni);
+			if (!uni.empty())
+				stale += TakeCopies(a, { g_lendRobe, g_lendHood });
+			if (HasOurBracer(uni))
+				stale += TakeCopies(a, { g_lendBracer });
+			if (stale)
+				DressOwn(a);
 			auto* em = RE::ActorEquipManager::GetSingleton();
-			auto give = [&](RE::TESBoundObject* p) {
-				if (!p)
-					return;
-				if (CountOf(a, p) < 1)
+			auto give = [&](RE::TESObjectARMO* p, bool mark) {
+				if (!p || WornWhole(a, p))
+					return;   // on already: nothing (CampWatch calls this every 5 s)
+				const bool add = CountOf(a, p) < 1;
+				if (add)
 					a->AddObjectToContainer(p, nullptr, 1, nullptr);
 				em->EquipObject(a, p, nullptr, 1, nullptr, false, true, false, true);
+				if (add && mark)
+					MarkLent(a, p);
 			};
 			if (!uni.empty())
 				for (auto* p : uni)
-					give(p);
+					give(p, true);
 			else {
-				give(g_lendRobe);
-				give(g_lendHood);
+				give(g_lendRobe, false);
+				give(g_lendHood, false);
 			}
 			if (!WearsOurBracer(a) && !HasOurBracer(uni))
-				give(g_lendBracer);
-			if (tmp != kTmpRobe) {
-				a->AddToFaction(g_tempFaction, static_cast<std::int8_t>(kTmpRobe));
+				give(g_lendBracer, false);
+			if (tmp != kTmpCamp) {
+				a->AddToFaction(g_tempFaction, static_cast<std::int8_t>(kTmpCamp));
 				SKSE::log::info("brotherhood: {:08X} '{}' dressed at the camp - {}", a->GetFormID(), a->GetName(),
 					uni.empty() ? std::string("the robe") : fmt::format("the uniform ({} pieces)", uni.size()));
 			}
@@ -567,11 +610,9 @@
 			if (!a || !g_tempFaction)
 				return;
 			const int tmp = Rank(a, g_tempFaction);
-			if (tmp > kTmpRobe)
+			if (tmp > kTmpCamp)
 				return;   // called: the call's own
-			int taken = TakeLent(a);
-			if (tmp == kTmpRobe)
-				taken += TakeUniformExtra(a);
+			int taken = TakeLent(a) + TakeMarked(a);
 			DressOwn(a);
 			if (tmp >= 0)
 				a->AddToFaction(g_tempFaction, -1);
@@ -730,9 +771,30 @@
 					SKSE::log::info("brotherhood: the roster gave {} home marker(s)", g_homes.size());
 				});
 			}
-			bool CampDress(RE::StaticFunctionTag*, RE::Actor* a, bool robe) { return CampDressNow(a, robe); }
-			void CampUndress(RE::StaticFunctionTag*, RE::Actor* a) { CampUndressNow(a); }
-			bool CampDressed(RE::StaticFunctionTag*, RE::Actor* a) { return a && Rank(a, g_tempFaction) == kTmpRobe; }
+			// 12-19 QA: Papyrus calls these on its own thread - the inventory work goes to the main thread (an SKSE task)
+			bool CampDress(RE::StaticFunctionTag*, RE::Actor* a, bool robe)
+			{
+				if (!a || a->IsDead() || !g_tempFaction)
+					return false;
+				const int tmp = Rank(a, g_tempFaction);
+				if (tmp >= 0 && tmp != kTmpCamp)
+					return false;
+				const bool will = (robe && g_lendRobe && g_lendHood) || !UniformPieces().empty();
+				SKSE::GetTaskInterface()->AddTask([h = a->GetHandle(), robe]() {
+					if (auto p = h.get())
+						CampDressNow(p.get(), robe);
+				});
+				return will;
+			}
+			void CampUndress(RE::StaticFunctionTag*, RE::Actor* a)
+			{
+				if (a)
+					SKSE::GetTaskInterface()->AddTask([h = a->GetHandle()]() {
+						if (auto p = h.get())
+							CampUndressNow(p.get());
+					});
+			}
+			bool CampDressed(RE::StaticFunctionTag*, RE::Actor* a) { return a && Rank(a, g_tempFaction) == kTmpCamp; }
 			void Register(RE::BSScript::IVirtualMachine* vm)
 			{
 				constexpr const char* c = "HiddenBladeBH";
