@@ -1,12 +1,13 @@
 	// ---- 3.0.1: what the player set in the menu (menu.inc, SKSE Menu Framework) ----------------------------------------------------------
 	// Data\SKSE\Plugins\HiddenBlade\Settings.ini, only the keys that were changed: read after every other file, so it wins. The first time
 	// (no such file yet) the old MCM's settings (Data\MCM\Settings\HiddenBlade.ini, MCM Helper) are taken over into it; after that the old
-	// file is not looked at again. Included after ParseIni, before FindPatchInis.
+	// file is not looked at again, also when Settings.ini is deleted for the defaults (OldMcmTaken.txt says it was done). Included after ParseIni, before FindPatchInis.
 	namespace settings
 	{
 		constexpr const char* kDir = "Data\\SKSE\\Plugins\\HiddenBlade";
 		constexpr const char* kFile = "Data\\SKSE\\Plugins\\HiddenBlade\\Settings.ini";
 		constexpr const char* kOldMcm = "Data\\MCM\\Settings\\HiddenBlade.ini";
+		constexpr const char* kTaken = "Data\\SKSE\\Plugins\\HiddenBlade\\OldMcmTaken.txt";
 
 		struct Entry
 		{
@@ -50,19 +51,31 @@
 			return !g_memOnly;
 		}
 
+		void NoteTaken()   // the old MCM's file is done with
+		{
+			std::error_code ec;
+			if (std::filesystem::exists(kTaken, ec) || !std::filesystem::exists(kOldMcm, ec))
+				return;
+			std::ofstream f(kTaken, std::ios::binary | std::ios::trunc);
+			f << "Hidden Blade: the settings of the old MCM were taken over into Settings.ini once. Delete both files to take them over again.\r\n";
+		}
+
 		// LoadConfig: the file as it is on disk now; the values for the readers (as ParseIni gives them)
 		std::unordered_map<std::string, std::string> Load()
 		{
 			std::scoped_lock lk(g_mx);
 			std::error_code  ec;
 			if (!g_memOnly) {
-				if (std::filesystem::exists(kFile, ec))
+				if (std::filesystem::exists(kFile, ec)) {
 					Take(kFile);
-				else {
+					NoteTaken();
+				} else {
 					g_set.clear();
-					if (std::filesystem::exists(kOldMcm, ec)) {
+					if (!std::filesystem::exists(kTaken, ec) && std::filesystem::exists(kOldMcm, ec)) {
 						Take(kOldMcm);
 						const bool ok = Save();
+						if (ok)
+							NoteTaken();
 						SKSE::log::info("settings: {} setting(s) of the old MCM taken over{}", g_set.size(), ok ? "" : " (not saved)");
 					}
 				}
