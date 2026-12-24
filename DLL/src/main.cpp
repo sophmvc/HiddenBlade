@@ -104,14 +104,18 @@
 #include "SKSE/SKSE.h"
 #include "RE/Skyrim.h"
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>   // 11-19 smp_guard.inc
+#include <nlohmann/json.hpp>   // 3.0.1 menu.inc
 
 
 // Precision's plugin API (src/PrecisionAPI.h of ersh1/Precision, interface V1 - the slot order is the ABI)
@@ -375,7 +379,9 @@ namespace
 		bool  throwEnable = true;     // [Throw] bEnable: RB + ABXY
 		// LT + RB uses the tool, LT + RT fires the wrist's; LB held must not dodge (a dodge is a tap)"
 		// double tap of D-pad right". 11-22 later: "the old LT + ABX can go" (kept only with iWristModifier=0)
+		int   ezioStart = 2;          // [Quest] iEzioStart (3.0.1): Ezio's first quest - 0 at once, after 1 Bleak Falls Barrow, 2 Dragon Rising, 3 The Way of the Voice
 		int   throwMod = 269;         // iModifier: gamepad code of the tools' layer (269 D-pad right; 274 LB, 275 RB the old ways)
+		int   padUse = 275;           // iUseButton (3.0.1): with LT held, the tool's use (275 RB)
 		int   wristMod = 268;         // iWristModifier: the wrist's layer (268 D-pad left; 0 = none: LT + ABX instead)
 		float modDTap = 0.f;          // fModifierDoubleTap: a lone tap of the tools' layer's button goes to the game only after this long; a second tap
 		                              // (11-22 QA: 0 with no key in the ini - an ini of LB's days made every dodge tap 0.35 s late; the ini here says 0.35)
@@ -636,13 +642,14 @@ namespace
 		return a_s.substr(b, e - b + 1);
 	}
 
-	std::unordered_map<std::string, std::string> ParseIni(const std::string& a_path)
+	// a_rows (3.0.1): every line too, as {section, key, value} with the names as written
+	std::unordered_map<std::string, std::string> ParseIni(const std::string& a_path, std::vector<std::array<std::string, 3>>* a_rows = nullptr)
 	{
 		std::unordered_map<std::string, std::string> m;
 		std::ifstream                                f(a_path, std::ios::binary);
 		if (!f)
 			return m;
-		std::string line, sec;
+		std::string line, sec, secName;
 		bool        first = true;
 		while (std::getline(f, line)) {
 			if (first && line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF && static_cast<unsigned char>(line[1]) == 0xBB &&
@@ -654,7 +661,8 @@ namespace
 				continue;
 			if (line[0] == '[') {
 				const auto e = line.find(']');
-				sec = IniLower(IniTrim(line.substr(1, e == std::string::npos ? std::string::npos : e - 1)));
+				secName = IniTrim(line.substr(1, e == std::string::npos ? std::string::npos : e - 1));
+				sec = IniLower(secName);
 				continue;
 			}
 			const auto eq = line.find('=');
@@ -666,13 +674,21 @@ namespace
 			auto v = IniTrim(line.substr(eq + 1));
 			if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') || (v.front() == '\'' && v.back() == '\'')))
 				v = v.substr(1, v.size() - 2);   // as the profile API: one pair of quotes round the value goes
-			m.insert_or_assign(sec + '\x1f' + k, std::move(v));   // a key twice in a section: the profile API takes the first, the MCM never writes two
+			if (a_rows)
+				a_rows->push_back({ secName, IniTrim(line.substr(0, eq)), v });
+			m.insert_or_assign(sec + '\x1f' + k, std::move(v));   // a key twice in a section: the profile API takes the first, MCM Helper / we never write two
 		}
 		return m;
 	}
 
-	// a patch file's value for sec/key, if it has one (the last patch file that sets it wins)
-	bool PatchValue(const char* sec, const char* key, std::string& out)
+#include "settings.inc"   // 3.0.1: what was changed in the settings menu
+#include "pad.inc"        // 3.0.1: the gamepad buttons' codes and names
+
+	std::unordered_map<std::string, std::string> g_setVals;   // 3.0.1: settings::Load's, over every file
+
+	// a patch file's value for sec/key, if it has one (the last patch file that sets it wins); 3.0.1: the menu's own settings over them
+	// (a_menu false: without those)
+	bool PatchValue(const char* sec, const char* key, std::string& out, bool a_menu = true)
 	{
 		bool       found = false;
 		const auto k = IniLower(sec) + '\x1f' + IniLower(key);
@@ -682,6 +698,11 @@ namespace
 				found = true;
 			}
 		}
+		if (a_menu)
+			if (auto it = g_setVals.find(k); it != g_setVals.end()) {
+				out = it->second;
+				found = true;
+			}
 		return found;
 	}
 
@@ -754,12 +775,10 @@ namespace
 				g_patchInis.push_back(e.path().string());
 		}
 		std::sort(g_patchInis.begin(), g_patchInis.end());
-		// what the player set in the MCM (MCM Helper writes only the changed keys here): last, so it wins
-		if (std::filesystem::exists("Data\\MCM\\Settings\\HiddenBlade.ini", ec))
-			g_patchInis.push_back("Data\\MCM\\Settings\\HiddenBlade.ini");
 		g_patchVals.clear();
 		for (auto& f : g_patchInis)
 			g_patchVals.push_back(ParseIni(f));   // 12-19: read now, as it is on disk (see PatchValue)
+		g_setVals = settings::Load();   // 3.0.1: what the player set in the menu, over them all (before 3.0.1: the MCM's file)
 	}
 
 	void LoadConfig()
@@ -767,6 +786,7 @@ namespace
 		FindPatchInis();
 		for (auto& f : g_patchInis)
 			SKSE::log::info("config patch: {}", f);
+		SKSE::log::info("settings: {} changed in the menu", g_setVals.size());
 		const char* p = "Data\\SKSE\\Plugins\\HiddenBlade.ini";
 		g_cfg.enable = ReadI("General", "bEnable", 1, p) != 0;
 		g_cfg.debugLog = ReadI("General", "bDebugLog", 0, p) != 0;
@@ -951,8 +971,10 @@ namespace
 		g_cfg.blockPoseTime = std::clamp(ReadF("Combat", "fBlockPoseTime", 0.12f, p), 0.01f, 1.f);
 		g_cfg.blockPose1P = std::clamp(ReadF("Combat", "f1PBlockPose", 0.45f, p), 0.f, 1.f);
 		g_cfg.throwEnable = ReadI("Throw", "bEnable", 1, p) != 0;
+		g_cfg.ezioStart = std::clamp(ReadI("Quest", "iEzioStart", 2, p), 0, 3);
 		g_cfg.throwMod = ReadI("Throw", "iModifier", 269, p);
 		g_cfg.wristMod = ReadI("Throw", "iWristModifier", 268, p);
+		g_cfg.padUse = PadOr(ReadI("Throw", "iUseButton", 275, p), 275);   // 3.0.1
 		g_cfg.modDTap = std::clamp(ReadF("Throw", "fModifierDoubleTap", 0.f, p), 0.f, 1.f);
 		g_cfg.wristDTap = std::clamp(ReadF("Throw", "fWristModifierDoubleTap", 0.f, p), 0.f, 1.f);
 		g_cfg.toolKey[0] = ReadI("Throw", "iSelSmoke", 276, p);
@@ -10429,30 +10451,7 @@ namespace
 #include "heading_guard.inc"
 #include "parry_swipe.inc"   // 11-14: a parry sweeps the left arm up and out   // 11-14: TDM's yaw control held while one of ours has the player
 
-	// 11-21 (a player: "the settings only work after quitting and loading again"): the journal's close re-read them at once - MCM Helper may
-	// write its ini after that. Its file is looked at once a second as well: a new time on it, the settings read again (one file's time,
-	// nothing else). Main thread
 	void QueueSettingsReread(const char* a_why);
-	void WatchMcmFile()
-	{
-		static double                          at = -10.;
-		static std::filesystem::file_time_type seen{};
-		static int                             state = 0;   // 0 not looked yet, 1 no file, 2 seen
-		if (g_now - at < 1.)
-			return;
-		at = g_now;
-		std::error_code ec;
-		const auto      t = std::filesystem::last_write_time("Data\\MCM\\Settings\\HiddenBlade.ini", ec);
-		if (ec) {
-			state = 1;
-			return;
-		}
-		// 11-22: the player's first MCM change makes the file - it appearing is a change too (before, its first sight was only remembered)
-		if (state == 1 || (state == 2 && t != seen))
-			QueueSettingsReread(state == 1 ? "the MCM's settings file was made" : "the MCM's settings file changed");
-		seen = t;
-		state = 2;
-	}
 
 	void OnFrame(RE::PlayerCharacter* pc, float delta)
 	{
@@ -10661,7 +10660,6 @@ namespace
 		HoldTick();            // 11-19 the victims held for a kill: on their spots, turning, let go when it is over
 		Disguise::Tick(pc);    // 11-19 the robes: worn, in a fight, an assassination watched
 		QuestRun::Tick(pc, delta);   // 11-20 night
-		WatchMcmFile();              // 11-21
 		Leap::Tick(pc, delta);       // 11-21
 		Grapple::Tick(pc, delta);    // 11-22 the rope launcher (stage 1: the aim)
 		Chute::Tick(pc, delta);      // 11-26 the parachute (after UpdateAir: a leap from it lets it go first)
@@ -11370,14 +11368,14 @@ namespace
 		}
 	} g_inputSink;
 
-	// the MCM lives in the journal: re-read the settings when it closes (main thread, under the pose lock)
+	// the inis read again when the journal closes (one edited by hand while the game runs). Main thread, under the pose lock
 	class MenuSink : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
 	{
 	public:
 		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* e, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 		{
 			if (e && !e->opening && e->menuName == RE::JournalMenu::MENU_NAME)
-				QueueSettingsReread("the journal / MCM closed");
+				QueueSettingsReread("the journal closed");
 			return RE::BSEventNotifyControl::kContinue;
 		}
 	} g_menuSink;
@@ -11394,6 +11392,8 @@ namespace
 			SKSE::log::info("settings re-read ({})", a_why);
 		});
 	}
+
+#include "menu.inc"   // 3.0.1: the settings menu (SKSE Menu Framework)
 
 	class HitSink : public RE::BSTEventSink<RE::TESHitEvent>
 	{
@@ -11733,23 +11733,7 @@ namespace
 	} g_deathSubtitleSink;
 
 	// ---- RB + ABXY --------------------------------------------------------------------------------------------
-	std::uint32_t ThrowPadCode(std::uint32_t xinput)
-	{
-		switch (xinput) {
-		case 0x0001: return 266;   // 11-22 the D-pad, for the layers
-		case 0x0002: return 267;
-		case 0x0004: return 268;
-		case 0x0008: return 269;
-		case 0x0100: return 274;
-		case 0x0200: return 275;
-		case 0x1000: return 276;
-		case 0x2000: return 277;
-		case 0x4000: return 278;
-		case 0x8000: return 279;
-		default: return 0;
-		}
-	}
-
+	// (ThrowPadCode: pad.inc)
 	bool          g_thHeld = false;    // RB down and taken by us
 	bool          g_thUsed = false;    // something was asked for during this hold
 	std::uint32_t g_thSwallow = 0;     // item buttons whose press we took, until they are released
@@ -11774,7 +11758,7 @@ namespace
 		RE::ButtonEvent*  up = nullptr;
 	};
 	LayerTap g_thTap, g_wrTap;
-	int      g_faceMissed[4] = {};   // 11-22 QA: the same for a swallowed A / B / X / Y (g_thSwallow)
+	int      g_faceMissed[kPadCodes] = {};   // 11-22 QA: the same for a swallowed A / B / X / Y (g_thSwallow; 3.0.1 any button, bit = its code - 266)
 	inline double LayerClock() { return static_cast<double>(GetTickCount64()) * 0.001; }
 
 	// a wheel of Wheeler is open: it slows time (wheelBehavior.ini SlowTimeScale), RB and B are its own then
@@ -11800,7 +11784,7 @@ namespace
 		auto* cm = RE::ControlMap::GetSingleton();
 		if (!pc || !cm || !ThrowInGame() || !cm->IsFightingControlsEnabled())
 			return false;
-		const bool rbLayer = a_pad && a_rb && g_cfg.throwMod == 275;
+		const bool rbLayer = a_pad && a_rb && g_cfg.throwMod == g_cfg.padUse;
 		if (auto* power = pc->GetActorRuntimeData().selectedPower; rbLayer && power && power->Is(RE::FormType::Shout))   // 11-21 RB only
 			return false;   // a shout in the slot: RB stays the game's (tap and multi-word hold)
 		if (!WearsBracer(pc) || pc->IsOnMount() || pc->IsInKillMove() || g_killActive || g_airBusy || g_airRun.state != 0 ||
@@ -11999,7 +11983,7 @@ namespace
 			if (b->IsDown()) {
 				auto* pc = RE::PlayerCharacter::GetSingleton();
 				// RB first, then LT: LT + RB, and no kill out of the LT (11-21: only while RB is still the layer's button, iModifier 275)
-				if (g_cfg.throwMod == 275 && g_thHeld && !g_thUsed && ChordReady(pc)) {
+				if (g_cfg.throwMod == g_cfg.padUse && g_thHeld && !g_thUsed && ChordReady(pc)) {
 					g_thHeld = false;
 					g_thUsed = false;
 					ChordStartThrow();
@@ -12244,8 +12228,12 @@ namespace
 			const auto code = ThrowPadCode(b->GetIDCode());
 			if (code == 0)
 				continue;
+			// 3.0.1: the buttons are the player's to choose. What the layers' items are on (the ini's iSel* / iWrist*): any button
+			const auto on = [&](const int (&a_keys)[4]) { return std::find(std::begin(a_keys), std::end(a_keys), static_cast<int>(code)) != std::end(a_keys); };
+			const bool pick = !g_chRB && (g_thSwallow & (1u << (code - kPadFirst)) || (g_thHeld && on(g_cfg.toolKey)) || (g_wrHeld && on(g_cfg.wristKey)));
+			const auto use = static_cast<std::uint32_t>(g_cfg.padUse);   // RB
 			// 11-21: RB is the use (LT + RB) and nothing else when the layer is on another button: alone it is the game's (shouts, powers)
-			if (code == 275 && g_cfg.throwMod != 275) {
+			if (code == use && g_cfg.throwMod != g_cfg.padUse && !pick) {
 				if (b->IsDown()) {
 					auto* pc = RE::PlayerCharacter::GetSingleton();
 					if (g_ltRaw && ChordReady(pc)) {
@@ -12264,12 +12252,12 @@ namespace
 				}
 				continue;
 			}
-			if (static_cast<int>(code) == g_cfg.throwMod && code != 275) {   // 11-22 LB / the D-pad
+			if (static_cast<int>(code) == g_cfg.throwMod && code != use) {   // 11-22 LB / the D-pad
 				sawTh = true;
 				LayerButton(b, g_thHeld, g_thUsed, g_thTap, g_cfg.modDTap);
 				continue;
 			}
-			if (g_cfg.wristMod > 0 && static_cast<int>(code) == g_cfg.wristMod && code != 275) {
+			if (g_cfg.wristMod > 0 && static_cast<int>(code) == g_cfg.wristMod && code != use) {
 				sawWr = true;
 				LayerButton(b, g_wrHeld, g_wrUsed, g_wrTap, g_cfg.wristDTap);
 				continue;
@@ -12278,7 +12266,7 @@ namespace
 				sawTh = true;
 				if (b->IsDown()) {
 					auto* pc = RE::PlayerCharacter::GetSingleton();
-					if (code == 275 && g_ltRaw && ChordReady(pc)) {   // LT + RB: what is chosen comes out (RB as the layer's button)
+					if (code == use && g_ltRaw && ChordReady(pc)) {   // LT + RB: what is chosen comes out (RB as the layer's button)
 						g_thHeld = false;
 						g_thUsed = false;
 						ChordStartThrow();
@@ -12289,7 +12277,7 @@ namespace
 						if (g_thHeld)
 							ThrowNeutralise(b);
 					}
-				} else if (code == 275 && g_chRB) {   // 11-21 RB's own release (the layer's button only when it is RB)
+				} else if (code == use && g_chRB) {   // 11-21 RB's own release (the layer's button only when it is RB)
 					if (!b->IsPressed()) {   // thrown (UpdateThrow), unless LT already called it off
 						g_chRB = false;
 						if (g_chThrowing.exchange(false)) {
@@ -12301,10 +12289,10 @@ namespace
 				} else if (g_thHeld && b->IsPressed()) {
 					// 11-21 LB: held fModifierHold with nothing chosen = the game's from here (sprint): this held event goes as its press.
 					// Its hold time stays the real one, so DodgeFramework (dodge = a sprint tap under fSprintHoldDuration 0.25) sees no tap
-					if (code != 275 && !g_thUsed && b->GetRuntimeData().heldDownSecs >= g_cfg.modPass && !ThrowInGame()) {   // 11-22 QA: a menu came: nothing to it
+					if (code != use && !g_thUsed && b->GetRuntimeData().heldDownSecs >= g_cfg.modPass && !ThrowInGame()) {   // 11-22 QA: a menu came: nothing to it
 						ThrowNeutralise(b);
 						g_thHeld = false;
-					} else if (code != 275 && !g_thUsed && b->GetRuntimeData().heldDownSecs >= g_cfg.modPass) {
+					} else if (code != use && !g_thUsed && b->GetRuntimeData().heldDownSecs >= g_cfg.modPass) {
 						b->GetRuntimeData().heldDownSecs = 0.f;
 						b->GetRuntimeData().value = 1.f;
 						g_thHeld = false;
@@ -12328,9 +12316,8 @@ namespace
 				continue;
 			}
 			// 11-21: the layer's button + ABXY chooses the tool; LT + ABX the wrist's (LT + Y is the Brotherhood's, taken before this)
-			if (code < 276 || code > 279)
-				continue;
-			const std::uint32_t bit = 1u << (code - 276);
+			const std::uint32_t bit = 1u << (code - kPadFirst);
+			const bool          face = code >= 276 && code <= 279;
 			sawFace |= bit;
 			int tool = -9, wrist = -9;
 			for (int i = 0; i < 4; ++i)
@@ -12339,10 +12326,12 @@ namespace
 			for (int i = 0; i < 4; ++i)
 				if (g_cfg.wristKey[i] == static_cast<int>(code))
 					wrist = kWristOfKey[i];
+			if (!face && tool == -9 && wrist == -9 && !(g_thSwallow & bit))
+				continue;   // 3.0.1: a button nothing is on
 			if (b->IsDown()) {
 				// 11-22 QA: RB as the layer (iModifier 275, an ini kept from before): LT + RB has let the layer go (ChordStartThrow), and a
 				// button pressed with the tool in the hand changes it as it did - it went to the game (a jump with the knife wound up)
-				const bool rbInHand = g_cfg.throwMod == 275 && g_chRB && g_chThrowing;
+				const bool rbInHand = g_cfg.throwMod == g_cfg.padUse && g_chRB && g_chThrowing;
 				if ((g_thHeld || rbInHand) && tool != -9 && ThrowInGame()) {   // LB + ABXY: chooses, nothing thrown
 					g_thSwallow |= bit;
 					if (g_thHeld)
@@ -12369,7 +12358,7 @@ namespace
 						WristSelect(wrist);
 						SKSE::log::info("throw: layer + button {}: the wrist's is now {}", code, wrist < 0 ? "the gun" : wrist == 2 ? "the sleep needle" : wrist == 3 ? "the frenzy needle" : "the parachute");
 					}
-				} else if (g_wrHeld && ThrowInGame()) {
+				} else if (face && g_wrHeld && ThrowInGame()) {
 					// the wrist's layer has nothing on is nobody's while it is held
 					g_thSwallow |= bit;
 					g_wrUsed = true;
@@ -12407,7 +12396,7 @@ namespace
 		};
 		lost(sawTh, g_thHeld, g_thUsed, g_thTap, "the tools'");   // (RB as the layer too)
 		lost(sawWr, g_wrHeld, g_wrUsed, g_wrTap, "the wrist's");
-		for (int i = 0; i < 4; ++i) {
+		for (int i = 0; i < kPadCodes; ++i) {
 			const std::uint32_t bit = 1u << i;
 			if (!(g_thSwallow & bit) || (sawFace & bit))
 				g_faceMissed[i] = 0;
@@ -13545,6 +13534,7 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_intfc)
 			ward::Load();   // 11-17
 			recruitq::Load();
 			Leap::Load();   // 11-21
+			menu::Install();   // 3.0.1
 			break;
 		case SKSE::MessagingInterface::kPreLoadGame:
 			QuestRun::Stop("a game is loading");   // 11-20 night

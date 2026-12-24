@@ -103,6 +103,19 @@ Event OnInit()
 	RegisterForSingleUpdate(3.0)
 EndEvent
 
+; 3.0.1 (players asked): not from the very start - HiddenBladeBH.EzioStart() (the settings menu, General): 0 at once, after
+; 1 Bleak Falls Barrow, 2 Dragon Rising (the default), 3 The Way of the Voice. A later step of the main quest done counts as well
+; (mods that start it further on). Asked only until the quest is set up: a save where Ezio waits already keeps him.
+Bool Function MainQuestReached()
+	Int want = HiddenBladeBH.EzioStart()
+	Return want <= 0 || QuestDone(0x0242BA, 160) || QuestDone(0x032926, 200) || (want <= 2 && QuestDone(0x02610C, 160)) || (want <= 1 && QuestDone(0x0D0800, 190))
+EndFunction
+
+Bool Function QuestDone(Int id, Int doneStage)
+	Quest q = V(id) as Quest
+	Return q && (q.IsCompleted() || q.GetStageDone(doneStage))
+EndFunction
+
 Function Setup()
 	setupDone = True
 	LoadArrays()
@@ -201,6 +214,10 @@ Event OnUpdate()
 		Return
 	EndIf
 	If !setupDone
+		If !GetStageDone(5) && !GetStageDone(10) && !MainQuestReached()   ; (set further from the console: goes on)
+			RegisterForSingleUpdate(15.0)
+			Return
+		EndIf
 		Setup()
 	EndIf
 	Actor player = Game.GetPlayer()

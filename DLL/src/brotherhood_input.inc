@@ -51,7 +51,7 @@
 		if (kb) {
 			if (cfg.key <= 0 || b->GetIDCode() != static_cast<std::uint32_t>(cfg.key))
 				return;
-		} else if (b->GetDevice() != RE::INPUT_DEVICE::kGamepad || ThrowPadCode(b->GetIDCode()) != 279) {
+		} else if (b->GetDevice() != RE::INPUT_DEVICE::kGamepad || static_cast<int>(ThrowPadCode(b->GetIDCode())) != cfg.padButton) {   // [Brotherhood] iPadButton (3.0.1), Y
 			return;
 		}
 		if (b->IsDown()) {
@@ -64,13 +64,14 @@
 				const auto pad = ReadPad();
 				if (pad.ok) {
 					// 11-21 the layer's button and LT + RB's (RB) apart; 11-22 the layer's by its own bit (the D-pad)
-					auto bitOf = [](int c) -> WORD { return c == 266 ? 0x0001 : c == 267 ? 0x0002 : c == 268 ? 0x0004 : c == 269 ? 0x0008 : c == 274 ? 0x0100 : c == 275 ? 0x0200 : 0; };
+					const auto bitOf = [](int c) { return static_cast<WORD>(PadBit(c)); };
+					const bool rbDown = (pad.buttons & bitOf(g_cfg.padUse)) != 0;
 					const bool layerUp = !(pad.buttons & bitOf(g_cfg.throwMod));
 					if (g_wrHeld && !(pad.buttons & bitOf(g_cfg.wristMod))) {
 						g_wrHeld = false;
 						g_wrUsed = false;
 					}
-					if ((layerUp && g_thHeld) || (!pad.rb && g_chRB.load())) {
+					if ((layerUp && g_thHeld) || (!rbDown && g_chRB.load())) {
 						SKSE::log::info("brotherhood: Y - RB marked held ({}{}) but up on the pad: the mark cleared (a release lost)", g_thHeld ? "layer" : "",
 							g_chRB.load() ? " chord" : "");
 						g_thHeld = false;

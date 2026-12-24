@@ -164,9 +164,11 @@ namespace
 		return s.substr(a, s.find_last_not_of(" \t\r\n") - a + 1);
 	}
 
-	void ReadIni(const std::wstring& a_path)
+	// a_menu (1.0.8): Hidden Blade's Settings.ini - only its [Eagle.*] sections, over what is there
+	void ReadIni(const std::wstring& a_path, bool a_menu = false)
 	{
-		g_ini.clear();
+		if (!a_menu)
+			g_ini.clear();
 		std::ifstream in(std::filesystem::path(a_path), std::ios::binary);
 		if (!in)
 			return;
@@ -185,8 +187,10 @@ namespace
 				section = Lower(Trim(line.substr(1, line.size() - 2)));
 				continue;
 			}
+			if (a_menu && section.rfind("eagle.", 0) != 0)
+				continue;
 			if (const auto eq = line.find('='); eq != std::string::npos)
-				g_ini[section + "|" + Lower(Trim(line.substr(0, eq)))] = Trim(line.substr(eq + 1));
+				g_ini[(a_menu ? section.substr(6) : section) + "|" + Lower(Trim(line.substr(0, eq)))] = Trim(line.substr(eq + 1));
 		}
 	}
 
@@ -238,6 +242,7 @@ namespace
 		g_cfg = Config{};
 		const auto p = IniPath();
 		ReadIni(p);
+		ReadIni((std::filesystem::path(p).parent_path() / L"HiddenBlade" / L"Settings.ini").wstring(), true);   // 1.0.8: set in the menu
 		IniBool(p, L"General", L"bEnable", g_cfg.enable);
 		IniBool(p, L"General", L"bRequireBlade", g_cfg.requireBlade);
 		IniBool(p, L"General", L"bLog", g_cfg.log);
@@ -905,9 +910,24 @@ namespace
 		}
 	} g_menu;
 
+	// 1.0.8: a setting of ours changed in Hidden Blade's menu (sent from the main thread)
+	void OnHiddenBlade(SKSE::MessagingInterface::Message* a_msg)
+	{
+		if (a_msg->type != 0x48425354 || !g_ready)
+			return;
+		LoadIni();
+		TuneShaders();
+		SKSE::log::info("settings read again: key {}, gamepad {}, {}, radius {:.0f}, duration {:.1f}", g_cfg.key, g_cfg.gamepad,
+			g_cfg.doubleTap ? "double tap" : "single press", g_cfg.radius, g_cfg.duration);
+	}
+
 	void OnMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
 		switch (a_msg->type) {
+		case SKSE::MessagingInterface::kPostLoad:
+			if (!SKSE::GetMessagingInterface()->RegisterListener("HiddenBlade", OnHiddenBlade))
+				SKSE::log::warn("HiddenBlade.dll is not there: its menu's changes come with the next load");
+			break;
 		case SKSE::MessagingInterface::kInputLoaded:
 			if (auto* in = RE::BSInputDeviceManager::GetSingleton())
 				in->AddEventSink(&g_input);

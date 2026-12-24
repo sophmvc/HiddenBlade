@@ -127,6 +127,7 @@
 		float      g_grA = 0.f;
 		bool       MarkReady() { return g_ready && ImDrawList_AddPolyline && ImDrawList_AddConvexPolyFilled; }
 		// 11-25 the four-way preview (kb_bars.inc, the input's thread): V / B held on the keyboard, a D-pad layer held on the gamepad
+		std::atomic<int>    g_padRope[2] = { 274, 275 };   // 3.0.1 the rope launcher's two buttons (grapple.inc)
 		std::atomic<int>    g_pvBar{ -1 };      // -1 none, 0 the wrist's, 1 the tools'
 		std::atomic<bool>   g_pvPad{ false };   // the gamepad's: A / B / X / Y on the sides
 		std::atomic<double> g_pvSince{ 0. };    // opened at (GetTickCount64, s)
@@ -302,8 +303,8 @@
 					const ImVec2* k = i == 0 ? lb : rb;
 					ImDrawList_AddConvexPolyFilled(dl, k, 5, Col(14, 15, 18, 0.6f * ka));
 					GrPoly(dl, k, 5, Col(242, 242, 242, 0.7f * ka), true, 1.f * S);
-					const char* t = i == 0 ? "LB" : "RB";
-					const float cx = (i == 0 ? x : x2) + w * 0.5f, tw = fs * 0.55f * 2.f;   // about the text's width (no CalcTextSize export used)
+					const char* t = PadShort(i == 0 ? g_padRope[0].load() : g_padRope[1].load());
+					const float cx = (i == 0 ? x : x2) + w * 0.5f, tw = fs * 0.55f * static_cast<float>(std::strlen(t));   // about the text's width (no CalcTextSize export used)
 					ImDrawList_AddText_FontPtr(dl, font, fs, { cx - tw * 0.5f, y + (h - fs) * 0.5f }, Col(242, 242, 242, ka), t, nullptr, 0.f, nullptr);
 				}
 			}
@@ -460,8 +461,9 @@
 				const float a = g_grappleA;
 				auto*       font = igGetFont();
 				const float fs = 22.f * S;
-				const char* txt = "LB + RB";
-				const float tw = fs * 0.52f * 7.f;   // about the text's width (no CalcTextSize export)
+				const std::string rope = std::string(PadShort(g_padRope[0].load())) + " + " + PadShort(g_padRope[1].load());
+				const char* txt = rope.c_str();
+				const float tw = fs * 0.52f * static_cast<float>(rope.size());   // about the text's width (no CalcTextSize export)
 				const float cx = disp.x * 0.5f, ty = 118.f * S, padX = 16.f * S, padY = 5.f * S;
 				const float x0 = cx - tw * 0.5f - padX, x1 = cx + tw * 0.5f + padX;
 				ImDrawList_AddQuadFilled(dl, { x0, ty - padY }, { x1, ty - padY }, { x1, ty + fs + padY }, { x0, ty + fs + padY }, Col(10, 10, 14, 0.42f * a));
@@ -480,21 +482,13 @@
 				const float     R = base * 1.32f;
 				const ImVec2    c{ disp.x * 0.5f, disp.y * 0.5f };
 				constexpr float kDx[4] = { 0.f, 1.f, 0.f, -1.f }, kDy[4] = { -1.f, 0.f, 1.f, 0.f };
-				constexpr int   kFace[4] = { 279, 277, 276, 278 };   // up Y, right B, down A, left X
 				// what each side holds (the ini's iSel* / iWrist*), and which side holds what is chosen now
 				const int cur = pb == 0 ? g_wristSel.load() : g_thSel.load();
 				int       item[4], icon[4], curSide = -1;
+				const auto& keys = pb == 0 ? g_cfg.wristKey : g_cfg.toolKey;
+				const auto  sides = PadSides(keys);   // 3.0.1: a button that is no A / B / X / Y takes a side that is left
 				for (int d = 0; d < 4; ++d) {
-					item[d] = -9;
-					if (pb == 0) {
-						for (int i = 0; i < 4; ++i)
-							if (g_cfg.wristKey[i] == kFace[d])
-								item[d] = kWristOfKey[i];
-					} else {
-						for (int i = 0; i < 4; ++i)
-							if (g_cfg.toolKey[i] == kFace[d])
-								item[d] = kToolOfKey[i];
-					}
+					item[d] = pb == 0 ? kWristOfKey[sides[d]] : kToolOfKey[sides[d]];
 					icon[d] = item[d] == -9 ? -1 : item[d] < 0 ? kGunIcon : item[d] == 6 ? kChuteIcon : item[d];
 					if (item[d] != -9 && item[d] == cur)
 						curSide = d;
@@ -527,12 +521,14 @@
 					if (d == curSide && d != lit)   // what is chosen now, while the mouse points elsewhere: a small mark on its inner corner
 						Diamond(dl, { p.x - kDx[d] * size * 0.86f, p.y - kDy[d] * size * 0.86f }, 4.f * S, Col(235, 235, 235, 0.85f * a));
 					if (pad) {   // the face button, on the outer corner
-						const ImU32  badge = d == 0 ? Col(225, 180, 40, a) : d == 1 ? Col(205, 55, 45, a) : d == 2 ? Col(85, 165, 60, a) : Col(55, 115, 210, a);
+						const int    bc = keys[sides[d]];
+						const ImU32  badge = bc == 279 ? Col(225, 180, 40, a) : bc == 277 ? Col(205, 55, 45, a) : bc == 276 ? Col(85, 165, 60, a) : bc == 278 ? Col(55, 115, 210, a) : Col(95, 95, 100, a);
 						const ImVec2 q{ p.x + kDx[d] * size * 0.72f, p.y + kDy[d] * size * 0.72f };
-						const char   L[2] = { "YBAX"[d], 0 };
-						const float  bfs = 19.f * S;
-						ImDrawList_AddCircleFilled(dl, q, 12.f * S, badge, 20);
-						ImDrawList_AddText_FontPtr(dl, font, bfs, { q.x - bfs * 0.29f, q.y - bfs * 0.52f }, Col(255, 255, 255, a), L, nullptr, 0.f, nullptr);
+						const char*  L = PadShort(bc);
+						const auto   len = static_cast<float>(std::strlen(L));
+						const float  bfs = (len > 1.f ? 13.f : 19.f) * S;
+						ImDrawList_AddCircleFilled(dl, q, (len > 2.f ? 17.f : 12.f) * S, badge, 20);
+						ImDrawList_AddText_FontPtr(dl, font, bfs, { q.x - bfs * 0.29f * len, q.y - bfs * 0.52f }, Col(255, 255, 255, a), L, nullptr, 0.f, nullptr);
 					}
 				}
 				// the middle: the key's letter and the mouse's dot (keyboard); a little arrow to the D-pad's side (gamepad)

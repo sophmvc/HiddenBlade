@@ -5,6 +5,10 @@ Implemented in HiddenBlade.dll. Mod events (RegisterForModEvent): HB_RecruitSpaw
 (sender = the recruit, strArg = a member's name or "", numArg: spawned 1 = from the air, left 1 = downed) and HB_ArrowStorm
 (numArg = how many enemies)}
 
+; 3.0.1 Ezio's first quest (HiddenBlade_Ezio.esp): when it begins, from the settings - 0 at once, after 1 Bleak Falls Barrow, 2 Dragon
+; Rising, 3 The Way of the Voice
+Int Function EzioStart() global native
+
 ; join / leave (the faction HB_BrotherhoodMemberFaction, rank 0-10 kept for later)
 bool Function AddMember(Actor akActor, int aiRank = 0) global native
 bool Function RemoveMember(Actor akActor) global native

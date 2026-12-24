@@ -30,6 +30,8 @@ namespace Grapple
 		int   markShow = 1;          // iMarkShow (12-07): 0 always / 1 dimmed till LB (keyboard: iMarkRevealKey) is held / 2 nothing till held
 		float markDim = 0.4f;        // fMarkDimAlpha: iMarkShow 1 - the mark at this share of fMarkAlpha while not held
 		float revealTime = 0.12f;    // fMarkRevealTime: s from dim to full and back
+		int   padHold = 274, padFire = 275;     // 3.0.1 iPadHold / iPadFire: LB + RB
+		int   padBridge = 278, padDrop = 279;   // iPadBridge X: onto / under a rope bridge; iPadDrop Y: lets go of the rope, jumps on a bridge
 		int   revealKey = 0;         // iMarkRevealKey: the keyboard's (0 = the game's Sprint key, as LB is the gamepad's; a mouse button 256 + its number)
 		float overhang = 150.f;      // fMaxOverhang: the lip may stick out over the wall below this far (11-23 QA: 150 = kProbeIn, i.e. off - it used to be read 30 deep only)
 		float bigLedge = 150.f;      // fMaxLedgeOut: something on the wall below sticking out farther than this blocks the way
@@ -191,7 +193,13 @@ namespace Grapple
 			g_gc.reelBrake);
 		g_gc.searchFar = std::clamp(ReadF("Grapple", "fLedgeSearchPerDist", 0.25f, p), 0.f, 1.f);
 		g_gc.fireKey = std::clamp(ReadI("Grapple", "iFireKey", 45, p), 0, 271);   // 12-06
-		SKSE::log::info("grapple: the keyboard's fire key {}", g_gc.fireKey);
+		g_gc.padHold = PadOr(ReadI("Grapple", "iPadHold", 274, p), 274);   // 3.0.1
+		g_gc.padFire = PadOr(ReadI("Grapple", "iPadFire", 275, p), 275);
+		g_gc.padBridge = PadOr(ReadI("Grapple", "iPadBridge", 278, p), 278);
+		g_gc.padDrop = PadOr(ReadI("Grapple", "iPadDrop", 279, p), 279);
+		hbui::g_padRope[0] = g_gc.padHold;
+		hbui::g_padRope[1] = g_gc.padFire;
+		SKSE::log::info("grapple: the keyboard's fire key {}, the gamepad's {} + {}", g_gc.fireKey, PadShort(g_gc.padHold), PadShort(g_gc.padFire));
 		g_furnTestIni = 0;   // 11-24 the furniture experiment (grapple_test.inc)
 		g_gc.hudMark = ReadI("GrappleHud", "bHudMark", 1, p) != 0;
 		g_gc.markSize = std::clamp(ReadF("GrappleHud", "fMarkSize", 15.f, p), 4.f, 60.f);
@@ -1013,7 +1021,7 @@ namespace Grapple
 		if (!b)
 			return;
 		if (dev == RE::INPUT_DEVICE::kGamepad) {
-			if (ThrowPadCode(b->GetIDCode()) == 274) {
+			if (static_cast<int>(ThrowPadCode(b->GetIDCode())) == g_gc.padHold) {
 				g_revPad = b->IsPressed();
 				g_revPadAt = RevealClock();
 			}
@@ -1165,7 +1173,7 @@ namespace Grapple
 	bool ChordFree()
 	{
 		for (int c : { g_cfg.throwMod, g_cfg.wristMod })
-			if (c == 274 || c == 275)
+			if (c == g_gc.padHold || c == g_gc.padFire)
 				return false;
 		return true;
 	}
@@ -5952,15 +5960,14 @@ namespace Grapple
 				continue;
 			auto*      b = ev->AsButtonEvent();
 			const auto code = ThrowPadCode(b->GetIDCode());
-			if (code == 278) {   // 11-23 c X: on a bridge - up onto it / down under it (nobody else's then)
-				if (g_xOurs.load()) {
-					if (b->IsDown())
-						g_xReq = true;
-					ThrowNeutralise(b);
-				}
+			if (code == static_cast<std::uint32_t>(g_gc.padBridge) && g_xOurs.load()) {   // 11-23 c X: on a bridge - up onto it / down under it (nobody else's then)
+				if (b->IsDown())
+					g_xReq = true;
+				ThrowNeutralise(b);
 				continue;
 			}
-			if (code == 279) {   // Y (jump): with a hook out it lets go, and is nobody else's
+			const bool chordKey = code == static_cast<std::uint32_t>(g_gc.padHold) || code == static_cast<std::uint32_t>(g_gc.padFire);   // 3.0.1
+			if (code == static_cast<std::uint32_t>(g_gc.padDrop)) {   // Y (jump): with a hook out it lets go, and is nobody else's
 				// the throw / wrist layer held (D-pad + Y: an item chosen) - the layer's, not ours; standing on a bridge - a tap is a jump on it
 				// (the game's, given on the release), held fBridgeOffHold = off it to the side
 				if (g_yOurs && g_yDev == RE::INPUT_DEVICE::kGamepad) {   // 11-25 night review: its press taken on a bridge - its held events and release too (the bridge may be over)
@@ -5977,12 +5984,12 @@ namespace Grapple
 					if (b->IsDown())
 						g_dropReq = true;
 					ThrowNeutralise(b);
+					continue;
 				}
-				continue;
 			}
-			if (code != 274 && code != 275)
+			if (!chordKey)
 				continue;
-			const bool lb = code == 274;
+			const bool lb = code == static_cast<std::uint32_t>(g_gc.padHold);
 			Key&       k = lb ? g_kLB : g_kRB;
 			Key&       o = lb ? g_kRB : g_kLB;
 			LayerTap&  tap = lb ? g_tapLB : g_tapRB;

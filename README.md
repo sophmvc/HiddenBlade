@@ -3,7 +3,7 @@
 An assassin's hidden blade for Skyrim SE/AE: assassinations, counters, air and ledge kills, tools, Ezio's quests, a Brotherhood
 of recruits and their twelve recruit quests.
 
-Source code of version 3.0.0, the same files the release was built from (the download itself no longer carries them).
+Source code of version 3.0.1, the same files the release was built from (the download itself no longer carries them).
 
 - `DLL/` — C++ source of `SKSE/Plugins/HiddenBlade.dll` (CommonLibSSE-NG v9.0.0) with its CMake/vcpkg files; see `DLL/BUILDING.txt`.
 - `EagleSense/` — C++ source of `SKSE/Plugins/HiddenBladeEagle.dll` (the Eagle Sense installer option); see `EagleSense/BUILDING.txt`.

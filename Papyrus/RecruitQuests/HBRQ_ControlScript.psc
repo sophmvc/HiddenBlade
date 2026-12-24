@@ -775,7 +775,7 @@ Bool Function CampWatch()
 	While i < 3
 		Actor a = vis[i]
 		If a
-			If a.IsDead() || a.IsDisabled() || a.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(a) || CampAway(a) || AlReporter().GetReference() == a
+			If a.IsDead() || a.IsDisabled() || a.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(a) || CampAway(a) || AlReporter().GetReference() == a || LivesElsewhere(a)
 				CampDrop(i, False)   ; called, sent out, taken along, the one who brings the news: the roster's (or the story's) again
 			Else
 				any = True
@@ -799,7 +799,7 @@ Function CampClear()
 	While i < 3
 		Actor a = vis[i]
 		If a
-			If a.IsDead() || a.IsDisabled() || a.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(a) || CampAway(a) || AlReporter().GetReference() == a
+			If a.IsDead() || a.IsDisabled() || a.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(a) || CampAway(a) || AlReporter().GetReference() == a || LivesElsewhere(a)
 				CampDrop(i, False)
 			ElseIf !a.Is3DLoaded()
 				CampDrop(i, True)
@@ -810,6 +810,9 @@ Function CampClear()
 EndFunction
 
 Function CampLaura(Actor l)
+	If LivesElsewhere(l) && HiddenBladeBH.CampDressed(l)
+		HiddenBladeBH.CampUndress(l)   ; (QA: moved away in the camp's uniform)
+	EndIf
 	If !l || l.IsDead() || l.IsDisabled() || l.IsPlayerTeammate() || HiddenBladeBH.IsSummoned(l) || LivesElsewhere(l)
 		Return
 	EndIf
@@ -840,7 +843,7 @@ Function CampDrop(Int i, Bool abHome)
 	HBBH_Roster ros = Game.GetFormFromFile(0xA59, "HiddenBlade.esp") as HBBH_Roster
 	ObjectReference h = visHome[i]
 	visHome[i] = None
-	If ros
+	If ros && !LivesElsewhere(a)   ; (QA: one who moved away: her home marker is the other plugin's now, and she stays where it put her)
 		Int j = ros.IndexOf(a)
 		If j >= 0 && ros.Homes[j]
 			If h && ros.Homes[j].GetDistance(h) > 100.0

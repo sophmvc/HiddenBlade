@@ -37,6 +37,7 @@
 			bool  gauge = true;         // bGauge
 			float offsetY = 105.f;
 			int   key = 0;              // keyboard: tap / hold, no LT
+			int   padButton = 279;      // iPadButton (3.0.1): the gamepad's, with LT held (Y)
 			bool  forceShrouded = false;   // bForceShrouded: the vanilla shrouded look even with the AC meshes there (the release's look)
 			float sceneRadius = 4000.f;    // fSceneRadius (11-19): a member loaded this near outside (or in the same interior) is 'here' - not called
 			bool  contractModItems = false;   // bContractModItems (11-19): contract rewards from any plugin, not only the official masters
@@ -285,6 +286,7 @@
 		c.gauge = ReadI("Brotherhood", "bGauge", 1, p) != 0;
 		c.offsetY = std::clamp(ReadF("Brotherhood", "fOffsetY", 105.f, p), -500.f, 2000.f);
 		c.key = std::clamp(ReadI("Brotherhood", "iKey", 0, p), 0, 300);
+		c.padButton = PadOr(ReadI("Brotherhood", "iPadButton", 279, p), 279);
 		c.forceShrouded = ReadI("Brotherhood", "bForceShrouded", 0, p) != 0;
 		c.sceneRadius = std::clamp(ReadF("Brotherhood", "fSceneRadius", 4000.f, p), 500.f, 20000.f);
 		c.contractModItems = ReadI("Brotherhood", "bContractModItems", 0, p) != 0;
@@ -2373,9 +2375,12 @@
 			SKSE::GetTaskInterface()->AddTask([t, w]() { QuestCall(t, w, true); });
 			return bh::g_ready;
 		}
+		// 3.0.1 [Quest] iEzioStart: when Ezio's first quest begins (HBQ_EzioQuestScript asks until it does)
+		std::int32_t EzioStart(RE::StaticFunctionTag*) { return g_cfg.ezioStart; }
 		bool Register(RE::BSScript::IVirtualMachine* vm)
 		{
 			constexpr const char* c = "HiddenBladeBH";
+			vm->RegisterFunction("EzioStart", c, EzioStart, true);
 			vm->RegisterFunction("QuestSummon", c, QuestSummon);
 			vm->RegisterFunction("QuestSummonEx", c, QuestSummonEx);   // 11-19
 			vm->RegisterFunction("QuestKill", c, QuestKill);

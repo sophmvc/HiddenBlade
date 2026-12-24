@@ -9,24 +9,12 @@
 	// A tap of V / B that chose nothing (shorter than fModifierHold) is given to the game as it was - SL Corpse Probe's V, MiniMap's B zoom: a
 	// press when it comes up, its release the next poll (LayerTap / LayerInject, on the keyboard)
 
-	constexpr int kPvFace[4] = { 279, 277, 276, 278 };   // the preview's sides: up Y, right B, down A, left X
-
 	// the item on side a_dir of bar a_bar (0 the wrist's, 1 the tools'): the wrist's -1 gun / 2 / 3, a tool 0 / 1 / 4 / 5; -9 nothing there
 	int PvItemAt(int a_bar, int a_dir)
 	{
 		if (a_dir < 0 || a_dir > 3)
 			return -9;
-		const int code = kPvFace[a_dir];
-		if (a_bar == 0) {
-			for (int i = 0; i < 4; ++i)
-				if (g_cfg.wristKey[i] == code)
-					return kWristOfKey[i];
-		} else {
-			for (int i = 0; i < 4; ++i)
-				if (g_cfg.toolKey[i] == code)
-					return kToolOfKey[i];
-		}
-		return -9;
+		return a_bar == 0 ? kWristOfKey[PadSides(g_cfg.wristKey)[a_dir]] : kToolOfKey[PadSides(g_cfg.toolKey)[a_dir]];   // 3.0.1: pad.inc
 	}
 
 	struct KbBar

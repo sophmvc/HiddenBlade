@@ -51,16 +51,28 @@ namespace Leap
 		RE::TESObjectCELL* cell = tes ? tes->GetCell(p) : nullptr;
 		if (!cell)
 			cell = a_fallback;
-		if (tes && cell) {
-			const float h = tes->GetWaterHeight(p, cell);
-			if (h > -1e7f && h < 1e7f)
-				w = std::max(w, h);
-		}
-		if (cell) {
-			float h = 0.f;
-			if (cell->GetWaterHeight(p, h) && h > -1e7f && h < 1e7f)
-				w = std::max(w, h);
-		}
+		if (!cell)
+			return w;
+		// 12-23 not TES::GetWaterHeight (13212 / 13358): the Address Library has no 13358 for 1.7.99 and later, and asking for it closed the
+		// game at the first jump. The same reading made here, as read off the 1.5.97 function, with the cell's own (18543 / 19002, there on
+		// every version): this cell's placed water or its own level; an outdoor cell with no placed water at the spot - the placed water of
+		// the eight cells around it, if one reaches the spot. The cell's own sets h even when it says no (the cell's level, or none)
+		const auto sane = [](float h) { return h > -1e7f && h < 1e7f; };
+		float      h = -FLT_MAX;
+		const bool placed = cell->GetWaterHeight(p, h);
+		if (sane(h))
+			w = h;
+		if (placed || !tes || cell->IsInteriorCell())
+			return w;
+		for (int x = -1; x <= 1; ++x)
+			for (int y = -1; y <= 1; ++y) {
+				if (x == 0 && y == 0)
+					continue;
+				auto* c = tes->GetCell(RE::NiPoint3{ p.x + 4096.f * x, p.y + 4096.f * y, p.z });
+				float n = -FLT_MAX;
+				if (c && c != cell && c->IsAttached() && c->GetWaterHeight(p, n) && sane(n))
+					return n;
+			}
 		return w;
 	}
 
