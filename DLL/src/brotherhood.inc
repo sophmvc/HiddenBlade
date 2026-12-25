@@ -1911,6 +1911,7 @@
 					RE::Projectile::ProjectileRot rot{ std::atan2(-fly.z, std::sqrt(fly.x * fly.x + fly.y * fly.y)), std::atan2(fly.x, fly.y) };
 					RE::ProjectileHandle ph;
 					RE::Projectile::LaunchArrow(&ph, pc, g_stormAmmo[s.ammo], s.body && g_stormKill ? g_stormKill : g_stormBow, s.from, rot);
+					FlyStraight(ph, kStormSpeed);   // 12-25: they came down at a half (the game's own settings: a seventh) of the speed the hits are timed for
 				}
 				std::erase_if(g_shots, [](const Shot& s) { return s.at > 1e17; });
 			}

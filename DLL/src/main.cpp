@@ -1737,6 +1737,30 @@ namespace
 	RE::BGSSoundDescriptorForm* g_sndKnifeHit = nullptr;
 	RE::BGSSoundDescriptorForm* g_sndNeedleHit = nullptr;
 	RE::TESObjectWEAP* g_throwBow = nullptr;
+
+	// 12-25 (a player: "the knives drop a lot"): what the player launches off a bow gets the power of the last bow draw (Projectile::Launch);
+	// with none it is the least there is, fArrowMinPower - a slow arrow (with the game's own settings 0.14 of its speed), and one with
+	// little power falls (fArrowWeakGravity: 1.14 times gravity on a projectile whose own is 0). A bow mod's settings had hidden it here.
+	// So: full power, and the speed we mean, whatever the settings are. Right after the launch: the engine works the velocity out from
+	// these when the model is there (the projectile manager's next update). a_speed: units a second. The engine's sum: the base's speed x the
+	// power's part (1 at full power) x the bow's (0.7 at the hidden bows' speed 1) x speedMult. No virtual asked: their places may move with
+	// a game version. Main thread
+	constexpr float kHiddenBowPart = 0.7f;
+	constexpr float kThrowFlySpeed = 3330.f;   // the knife's and the star's, as they flew where they were tuned
+	constexpr float kGunFlySpeed = 4160.f;     // the gun's
+	void FlyStraight(const RE::ProjectileHandle& a_h, float a_speed)
+	{
+		auto  pp = a_h.get();
+		auto* p = pp.get();
+		auto* base = p && p->GetBaseObject() ? p->GetBaseObject()->As<RE::BGSProjectile>() : nullptr;
+		if (!base || base->data.speed < 1.f)
+			return;
+		auto&       rt = p->GetProjectileRuntimeData();
+		const float power = rt.power;
+		rt.power = 1.f;
+		rt.speedMult = a_speed / (base->data.speed * kHiddenBowPart);
+		HB_DEBUG("flight: power {:.2f} -> 1, speed x{:.3f} for {:.0f} a second", power, rt.speedMult, a_speed);
+	}
 	RE::TESAmmo*       g_throwAmmo[5]{};
 	RE::BGSProjectile* g_throwProj[5]{};
 	RE::TESObjectMISC* g_throwMisc[5]{};
@@ -9719,8 +9743,11 @@ namespace
 		g_throwShotAt = g_now;
 		if (needle)
 			RE::Projectile::LaunchSpell(&h, pc, g_needleSpell[a_item - 2], a_from, rot);
-		else
+		else {
 			RE::Projectile::LaunchArrow(&h, pc, g_throwAmmo[k], g_throwBow, a_from, rot);
+			if (a_item != 1)   // (the smoke bomb's short drop stays one)
+				FlyStraight(h, kThrowFlySpeed);
+		}
 		auto p = h.get();
 		if (p && needle)
 			p->GetProjectileRuntimeData().power = 1.f + (g_cfg.throwChargeMult - 1.f) * a_charge;

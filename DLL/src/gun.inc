@@ -1196,6 +1196,7 @@
 			RE::Projectile::ProjectileRot rot{ std::atan2(-fly.z, std::sqrt(fly.x * fly.x + fly.y * fly.y)), std::atan2(fly.x, fly.y) };
 			RE::ProjectileHandle ph;
 			RE::Projectile::LaunchArrow(&ph, pc, g_gunAmmo, g_gunBow, start, rot);
+			FlyStraight(ph, kGunFlySpeed);   // 12-25
 			SKSE::log::info("gun: fired from ({:.0f} {:.0f} {:.0f}) at ({:.0f} {:.0f} {:.0f}) {}, victim {:08X} '{}', projectile {}", from.x, from.y, from.z, aim.x, aim.y, aim.z, locked ? "locked" : "free", victim ? victim->GetFormID() : 0, victim ? victim->GetName() : "", ph.get() ? "made" : "NOT made");
 			auto* shotCell = pc->GetParentCell();
 			Play(shotCell && !shotCell->IsInteriorCell() ? g_sndGunFireOut : g_sndGunFire, nullptr, &from);
